@@ -1,0 +1,12 @@
+[Unit]
+Description=TetherX USB Tethering User Daemon
+After=graphical-session.target adb.service
+
+[Service]
+Type=simple
+ExecStart=__BIN_PATH__ daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,93 @@
+// Command tetherx provides the multicall CLI and daemon for TetherX USB tethering.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+const version = "0.1.0"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "tetherx: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		printUsage(stdout)
+		return nil
+	}
+
+	switch args[0] {
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return nil
+	case "-v", "--version", "version":
+		fmt.Fprintf(stdout, "tetherx %s\n", version)
+		return nil
+	case "daemon":
+		return cmdDaemon(ctx, args[1:], stdout, stderr)
+	case "up":
+		return cmdUp(ctx, args[1:], stdout, stderr)
+	case "down":
+		return cmdDown(ctx, args[1:], stdout, stderr)
+	case "pair":
+		return cmdPair(ctx, args[1:], stdout, stderr)
+	case "status":
+		return cmdStatus(ctx, args[1:], stdout, stderr)
+	case "devices":
+		return cmdDevices(ctx, args[1:], stdout, stderr)
+	case "forward":
+		return cmdForward(ctx, args[1:], stdout, stderr)
+	case "logs":
+		return cmdLogs(ctx, args[1:], stdout, stderr)
+	case "doctor":
+		return cmdDoctor(ctx, args[1:], stdout, stderr)
+	case "setup-linux":
+		return cmdSetupLinux(ctx, args[1:], stdout, stderr)
+	case "install-desktop":
+		return cmdInstallDesktop(ctx, args[1:], stdout, stderr)
+	case "open":
+		return cmdOpen(ctx, args[1:], stdout, stderr)
+	default:
+		printUsage(stderr)
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `TetherX - Clean-room USB Tethering & Reverse Tethering
+
+Usage:
+  tetherx <command> [options]
+
+Commands:
+  daemon [--system] [--config PATH]          Run TetherX daemon, proxies, and Web UI
+  up [serial] [--mode M] [--transport T]     Connect/wake Android device (M=both|forward|reverse|lan, T=auto|adb|aoa|wifi)
+  down [serial]                              Disconnect active device session(s)
+  pair <tetherx://pair?...>                  Pair a phone for no-USB Wi-Fi Direct / LAN tethering
+  status [--json]                            Show active sessions, primary uplink, and throughput
+  devices [--json]                           List detected Android devices and transport status
+  forward <serial> <localPort:remotePort>    Forward a local TCP port to a device over Virtual LAN
+  logs [--limit N] [--follow]                Show recent DNS query/block logs and daemon events
+  doctor [--recover]                         Diagnose host networking/ADB/TUN and recover stale state
+  setup-linux                                Install/inspect Linux systemd, udev, and PolicyKit setup
+  install-desktop [--bin PATH] [--dry-run]   Install desktop app launcher, icon, and user systemd service
+  open [--no-browser]                        Start daemon if needed and open TetherX desktop window
+  version                                    Print TetherX version
+
+Global / Client Flags:
+  --system                                   Use system-wide daemon paths (/run/tetherx/tetherx.sock)
+  --socket PATH                              Override control Unix socket path
+`)
+}

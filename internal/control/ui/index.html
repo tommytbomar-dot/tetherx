@@ -1,0 +1,1931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TetherX — USB Phone Internet</title>
+<style>
+  :root {
+    --bg: #090d16;
+    --panel: #111827;
+    --panel-alt: #172033;
+    --panel-hover: #1c2840;
+    --border: #24324b;
+    --border-strong: #33476b;
+    --text: #eef3fb;
+    --muted: #93a4c0;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --ok: #34d399;
+    --ok-dim: rgba(52, 211, 153, 0.14);
+    --ok-border: rgba(52, 211, 153, 0.38);
+    --warn: #fbbf24;
+    --warn-dim: rgba(251, 191, 36, 0.14);
+    --warn-border: rgba(251, 191, 36, 0.36);
+    --danger: #f87171;
+    --danger-dim: rgba(248, 113, 113, 0.14);
+    --danger-border: rgba(248, 113, 113, 0.38);
+    --adb: #38bdf8;
+    --aoa: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --radius: 14px;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 420px at 15% -10%, rgba(56, 189, 248, 0.08), transparent 60%),
+      radial-gradient(800px 380px at 88% -8%, rgba(129, 140, 248, 0.08), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 24px;
+    background: rgba(17, 24, 39, 0.88);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    font-weight: 750;
+    font-size: 17px;
+    letter-spacing: 0.15px;
+  }
+
+  .logo-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #07111e;
+    font-weight: 850;
+    font-size: 13px;
+    box-shadow: 0 4px 14px rgba(56, 189, 248, 0.25);
+  }
+
+  .brand-sub {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    margin-left: 2px;
+  }
+
+  .header-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .pill.pill-ok {
+    background: var(--ok-dim);
+    border-color: var(--ok-border);
+    color: #a7f3d0;
+  }
+
+  .pill.pill-info {
+    background: rgba(56, 189, 248, 0.13);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #bae6fd;
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+    flex-shrink: 0;
+  }
+  .dot.live { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.err { background: var(--danger); }
+
+  main {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 22px 20px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  }
+
+  /* Hero Card */
+  .hero-card {
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.25s ease;
+  }
+  .hero-card.state-connected {
+    border-color: rgba(52, 211, 153, 0.42);
+    background:
+      radial-gradient(600px 200px at 0% 0%, rgba(52, 211, 153, 0.08), transparent 65%),
+      var(--panel);
+  }
+  .hero-card.state-waiting {
+    border-color: rgba(251, 191, 36, 0.36);
+    background:
+      radial-gradient(600px 200px at 0% 0%, rgba(251, 191, 36, 0.06), transparent 65%),
+      var(--panel);
+  }
+
+  .hero-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .hero-status {
+    display: flex;
+    align-items: flex-start;
+    gap: 15px;
+    min-width: 240px;
+    flex: 1;
+  }
+
+  .hero-indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    margin-top: 6px;
+    flex-shrink: 0;
+    background: #64748b;
+    box-shadow: 0 0 0 5px rgba(100, 116, 139, 0.16);
+    transition: all 0.25s ease;
+  }
+  .hero-indicator.connected {
+    background: var(--ok);
+    box-shadow: 0 0 0 6px rgba(52, 211, 153, 0.18), 0 0 18px rgba(52, 211, 153, 0.55);
+  }
+  .hero-indicator.waiting {
+    background: var(--warn);
+    box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.16), 0 0 14px rgba(251, 191, 36, 0.35);
+  }
+
+  .hero-title {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 750;
+    letter-spacing: -0.2px;
+    line-height: 1.25;
+  }
+
+  .hero-sub {
+    margin: 5px 0 0 0;
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+
+  .btn-hero {
+    padding: 12px 22px;
+    font-size: 14.5px;
+    font-weight: 700;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: transform 0.12s ease, background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+    white-space: nowrap;
+  }
+  .btn-hero:active:not(:disabled) { transform: translateY(1px); }
+  .btn-hero:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .btn-hero.connect {
+    background: linear-gradient(135deg, #38bdf8, #34d399);
+    color: #05131f;
+    box-shadow: 0 6px 18px rgba(56, 189, 248, 0.25);
+  }
+  .btn-hero.connect:hover:not(:disabled) {
+    filter: brightness(1.07);
+  }
+  .btn-hero.disconnect {
+    background: var(--danger-dim);
+    border-color: var(--danger-border);
+    color: #fecaca;
+  }
+  .btn-hero.disconnect:hover:not(:disabled) {
+    background: rgba(248, 113, 113, 0.24);
+  }
+  .btn-hero.idle {
+    background: var(--panel-alt);
+    border-color: var(--border);
+    color: var(--muted);
+  }
+
+  .hero-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 680px) {
+    .hero-metrics { grid-template-columns: 1fr; }
+  }
+
+  .metric-box {
+    background: rgba(9, 13, 22, 0.55);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+
+  .metric-label {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .metric-val {
+    font-size: 22px;
+    font-weight: 750;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .metric-sub {
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 2px;
+    font-family: var(--mono);
+  }
+
+  /* 3-Step First-Time Setup */
+  .setup-strip-connected {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 16px;
+    border-radius: 12px;
+    background: var(--ok-dim);
+    border: 1px solid var(--ok-border);
+    color: #bbf7d0;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .setup-steps-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+  }
+  @media (max-width: 760px) {
+    .setup-steps-grid { grid-template-columns: 1fr; }
+  }
+
+  .step-item {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 14px;
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    transition: border-color 0.2s ease, background 0.2s ease;
+  }
+  .step-item.done {
+    border-color: var(--ok-border);
+    background: var(--ok-dim);
+  }
+  .step-item.done .step-num {
+    background: var(--ok);
+    border-color: var(--ok);
+    color: #052e1c;
+  }
+
+  .step-num {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #bae6fd;
+    font-weight: 800;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .step-title {
+    font-weight: 700;
+    font-size: 13.5px;
+    margin-bottom: 2px;
+  }
+
+  .step-desc {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  /* 2-column feature cards */
+  .grid-feature {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 860px) {
+    .grid-feature { grid-template-columns: 1fr; }
+  }
+
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 700;
+  }
+
+  .card-desc {
+    margin: 4px 0 0 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .status-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 10px;
+    font-size: 13px;
+    margin: 10px 0 14px;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+  }
+  .status-banner.ok {
+    background: var(--ok-dim);
+    border-color: var(--ok-border);
+    color: #d1fae5;
+  }
+  .status-banner.info {
+    background: rgba(56, 189, 248, 0.11);
+    border-color: rgba(56, 189, 248, 0.34);
+    color: #e0f2fe;
+  }
+  .status-banner.warn {
+    background: var(--warn-dim);
+    border-color: var(--warn-border);
+    color: #fef3c7;
+  }
+  .status-banner.err {
+    background: var(--danger-dim);
+    border-color: var(--danger-border);
+    color: #fee2e2;
+  }
+
+  .selftest-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  @media (max-width: 520px) {
+    .selftest-grid { grid-template-columns: 1fr; }
+  }
+
+  .mini-stat {
+    background: rgba(9, 13, 22, 0.55);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 11px;
+  }
+  .mini-stat-k {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: var(--muted);
+  }
+  .mini-stat-v {
+    font-size: 13px;
+    font-weight: 650;
+    margin-top: 2px;
+    font-family: var(--mono);
+    word-break: break-word;
+  }
+
+  .proxy-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0 14px;
+  }
+  .proxy-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(9, 13, 22, 0.65);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+  .proxy-chip code {
+    font-family: var(--mono);
+    color: #bae6fd;
+  }
+
+  .cmd-box {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: #070b13;
+    border: 1px solid var(--border-strong);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cmd-box code {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: #a5f3fc;
+    word-break: break-all;
+  }
+
+  /* 4 Mode Cards */
+  .mode-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 11px;
+    margin-top: 12px;
+  }
+  @media (max-width: 880px) {
+    .mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 500px) {
+    .mode-grid { grid-template-columns: 1fr; }
+  }
+
+  .mode-card {
+    text-align: left;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 13px 14px;
+    color: var(--text);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: border-color 0.18s ease, background 0.18s ease, transform 0.1s ease;
+  }
+  .mode-card:hover {
+    background: var(--panel-hover);
+    border-color: var(--accent);
+  }
+  .mode-card.active {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+  }
+  .mode-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .mode-card-desc {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+
+  /* Collapsible Advanced Details Drawer */
+  details.advanced-drawer {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  details.advanced-drawer > summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 15px 20px;
+    font-weight: 700;
+    font-size: 14.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    user-select: none;
+    background: var(--panel);
+  }
+  details.advanced-drawer > summary::-webkit-details-marker { display: none; }
+  details.advanced-drawer > summary:hover { background: var(--panel-alt); }
+  .summary-hint {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  details.advanced-drawer[open] > summary {
+    border-bottom: 1px solid var(--border);
+  }
+  .advanced-body {
+    padding: 18px 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Shared Telemetry / Tables / Forms */
+  .subcard {
+    background: rgba(9, 13, 22, 0.42);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  h2 {
+    margin: 0 0 12px 0;
+    font-size: 14.5px;
+    font-weight: 650;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 920px) {
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+  .chart-wrap {
+    width: 100%;
+    height: 170px;
+    background: #0b101b;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+  }
+  svg.chart { width: 100%; height: 100%; display: block; }
+  .legend {
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .swatch { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .scroll-box { max-height: 290px; overflow: auto; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+  }
+  .badge-adb { background: rgba(56, 189, 248, 0.16); color: var(--adb); border: 1px solid rgba(56, 189, 248, 0.35); }
+  .badge-aoa { background: rgba(167, 139, 250, 0.16); color: var(--aoa); border: 1px solid rgba(167, 139, 250, 0.35); }
+  .badge-wifi { background: rgba(52, 211, 153, 0.16); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.35); }
+  .badge-ok { background: var(--ok-dim); color: var(--ok); border: 1px solid var(--ok-border); }
+  .badge-warn { background: var(--warn-dim); color: var(--warn); border: 1px solid var(--warn-border); }
+  .badge-danger { background: var(--danger-dim); color: var(--danger); border: 1px solid var(--danger-border); }
+  .badge-muted { background: var(--panel-alt); color: var(--muted); border: 1px solid var(--border); }
+
+  button, select, input, textarea {
+    background: var(--panel-alt);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 11px;
+    font: inherit;
+    font-size: 13px;
+  }
+  button {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  button.primary {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.5);
+    color: #dff4ff;
+  }
+  button.sm { padding: 4px 9px; font-size: 12px; }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+  }
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  label.check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text);
+    margin-top: 16px;
+  }
+  .empty { color: var(--muted); padding: 14px 4px; text-align: center; }
+
+  #toast {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    padding: 10px 15px;
+    border-radius: 9px;
+    background: var(--panel-alt);
+    border: 1px solid var(--accent);
+    color: var(--text);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+    display: none;
+    z-index: 50;
+    max-width: 380px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo-mark">TX</span>
+    <span>TetherX</span>
+    <span class="brand-sub">USB Internet Bridge</span>
+  </div>
+  <div class="header-pills">
+    <span class="pill" id="ws-pill"><span class="dot" id="ws-dot"></span><span id="ws-text">Connecting</span></span>
+    <span class="pill pill-info" id="tun-pill">Manual Proxy</span>
+  </div>
+</header>
+
+<main>
+  <!-- 1. Hero Status & Primary Action Card -->
+  <section class="card hero-card" id="hero-card">
+    <div class="hero-top">
+      <div class="hero-status">
+        <span class="hero-indicator" id="hero-indicator"></span>
+        <div>
+          <h1 class="hero-title" id="hero-headline">Ready — Plug In Your Android Phone</h1>
+          <p class="hero-sub" id="hero-sub">Connect your phone with a USB cable to use its internet on this computer without turning on mobile hotspot.</p>
+        </div>
+      </div>
+      <button type="button" class="btn-hero idle" id="hero-connect-btn" disabled>Waiting for USB Phone...</button>
+    </div>
+
+    <div class="hero-metrics">
+      <div class="metric-box">
+        <div class="metric-label">Download Speed</div>
+        <div class="metric-val" id="kpi-rx">0.00 Mbps</div>
+        <div class="metric-sub" id="kpi-rx-total">0 B total</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">Upload Speed</div>
+        <div class="metric-val" id="kpi-tx">0.00 Mbps</div>
+        <div class="metric-sub" id="kpi-tx-total">0 B total</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-label">Ping</div>
+        <div class="metric-val" id="kpi-rtt">-- ms</div>
+        <div class="metric-sub" id="hero-ping-sub">USB link latency</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 3-Step First-Time Setup Card -->
+  <section id="setup-section">
+    <div class="card" id="setup-card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" style="margin:0">First-Time Setup (3 Quick Steps)</h2>
+          <p class="card-desc">No root or mobile hotspot plan required. Everything runs directly over USB.</p>
+        </div>
+      </div>
+      <div class="setup-steps-grid">
+        <div class="step-item" id="step-1">
+          <span class="step-num" id="step-num-1">1</span>
+          <div>
+            <div class="step-title">Connect USB or Pair Wi-Fi</div>
+            <div class="step-desc">Plug in with a USB cable or paste a wireless pairing URI below.</div>
+          </div>
+        </div>
+        <div class="step-item" id="step-2">
+          <span class="step-num" id="step-num-2">2</span>
+          <div>
+            <div class="step-title">Authorize &amp; Open App</div>
+            <div class="step-desc">Allow <strong>USB Debugging</strong> if prompted, and keep the TetherX app active.</div>
+          </div>
+        </div>
+        <div class="step-item" id="step-3">
+          <span class="step-num" id="step-num-3">3</span>
+          <div>
+            <div class="step-title">Automatic Connection</div>
+            <div class="step-desc">Your computer connects automatically — no hotspot data plan needed.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="setup-strip-connected" id="setup-connected-strip" style="display:none">
+      <span>All set — your phone is sharing internet over USB without using your carrier hotspot allowance.</span>
+      <span class="badge badge-ok" id="setup-transport-badge">USB Active</span>
+    </div>
+  </section>
+
+  <!-- 3. Hotspot Data Bypass & Routing Cards -->
+  <section class="grid-feature">
+    <!-- Hotspot Data Bypass & Live Connection Self-Test -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" style="margin:0">Hotspot Data Bypass &amp; Health</h2>
+          <p class="card-desc">Verifies traffic leaves through your phone's normal data connection.</p>
+        </div>
+        <span class="badge badge-ok" id="bypass-badge">Hotspot Data Bypass Ready</span>
+      </div>
+
+      <div class="status-banner ok" id="bypass-banner">
+        <span>Traffic uses native phone sockets (TTL 64, non-DUN cellular), encrypted-only phone-routed DNS, and transparent HTTP User-Agent masking matching your phone.</span>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <button type="button" class="primary" id="selftest-btn">Test Connection Now</button>
+        <span class="mono" style="color:var(--muted)" id="selftest-status-text">Not tested yet</span>
+      </div>
+
+      <div id="selftest-error" class="status-banner err" style="display:none;margin-bottom:0"></div>
+
+      <div class="selftest-grid" id="selftest-results" style="display:none">
+        <div class="mini-stat">
+          <div class="mini-stat-k">External Carrier IP</div>
+          <div class="mini-stat-v" id="st-ip">--</div>
+        </div>
+        <div class="mini-stat">
+          <div class="mini-stat-k">DNS via Phone</div>
+          <div class="mini-stat-v" id="st-dns">--</div>
+        </div>
+        <div class="mini-stat">
+          <div class="mini-stat-k">HTTPS Ping</div>
+          <div class="mini-stat-v" id="st-https">--</div>
+        </div>
+        <div class="mini-stat">
+          <div class="mini-stat-k">Hotspot Bypass</div>
+          <div class="mini-stat-v" id="st-bypass">--</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- How Computer Apps Use This Connection -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" style="margin:0">How Computer Apps Use This Connection</h2>
+          <p class="card-desc" id="routing-desc">Choose how browsers, terminals, and desktop apps reach the USB link.</p>
+        </div>
+        <span class="badge badge-muted" id="routing-badge">Proxy</span>
+      </div>
+
+      <div class="status-banner info" id="routing-banner">
+        <span id="routing-status-text">Local SOCKS5 and HTTP proxies are ready for your apps.</span>
+      </div>
+
+      <div class="proxy-chips" id="proxy-chips">
+        <div class="proxy-chip">
+          <span>SOCKS5:</span>
+          <code id="proxy-socks5-val">127.0.0.1:1080</code>
+          <button type="button" class="sm" data-copy-target="proxy-socks5-val">Copy</button>
+        </div>
+        <div class="proxy-chip">
+          <span>HTTP:</span>
+          <code id="proxy-http-val">127.0.0.1:8080</code>
+          <button type="button" class="sm" data-copy-target="proxy-http-val">Copy</button>
+        </div>
+      </div>
+
+      <div id="setup-tun-wrap" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+        <button type="button" id="toggle-auto-proxy-btn">Turn On Browser &amp; App Auto-Proxy (No Password)</button>
+        <button type="button" class="primary" id="setup-tun-btn">Enable Full System-Wide Internet</button>
+      </div>
+
+      <div id="setup-tun-result" style="display:none;margin-top:10px">
+        <div class="status-banner info" id="setup-tun-msg" style="margin:0"></div>
+        <div class="cmd-box" id="setup-tun-cmd-wrap" style="display:none">
+          <code id="setup-tun-cmd"></code>
+          <button type="button" class="sm" data-copy-target="setup-tun-cmd">Copy</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3b. Wireless Mode (No USB) Pairing Card -->
+  <section class="card" id="wireless-card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" style="margin:0">Wireless Mode (No USB)</h2>
+        <p class="card-desc">1. Turn on <strong>Mobile Hotspot</strong> on your phone &nbsp;2. Toggle <strong>Wireless Mode</strong> ON in the TetherX app &nbsp;3. Connect PC Wi-Fi to your phone's hotspot &amp; enter the 6-digit code below.</p>
+      </div>
+      <span class="badge badge-wifi">TLS 1.3 + Bypass</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
+      <input id="wireless-pair-uri" type="text" placeholder="Enter 6-digit code from phone (e.g. 482910) or paste tetherx://pair URI" style="flex:1;min-width:240px" class="mono">
+      <button type="button" class="primary" id="wireless-pair-btn">Pair Phone</button>
+    </div>
+    <div id="wireless-peers-list" class="mono" style="font-size:12.5px;color:var(--muted)">No wireless phones paired yet.</div>
+  </section>
+
+  <!-- 4. What Would You Like To Share? (4 Mode Cards) -->
+  <section class="card">
+    <div class="card-head" style="margin-bottom:0">
+      <div>
+        <h2 class="card-title" style="margin:0">What Would You Like To Share?</h2>
+        <p class="card-desc">Pick the direction internet traffic flows over the USB cable.</p>
+      </div>
+    </div>
+    <div class="mode-grid" id="mode-toggle" role="group" aria-label="Sharing mode">
+      <button type="button" class="mode-card" data-mode="forward">
+        <div class="mode-card-top">
+          <span>Phone &rarr; PC</span>
+          <span class="badge badge-ok">Recommended</span>
+        </div>
+        <div class="mode-card-desc">Use your phone's mobile/Wi-Fi data on this computer</div>
+      </button>
+      <button type="button" class="mode-card" data-mode="reverse">
+        <div class="mode-card-top">
+          <span>PC &rarr; Phone</span>
+        </div>
+        <div class="mode-card-desc">Send this computer's internet to your phone (needs VPN approval on phone)</div>
+      </button>
+      <button type="button" class="mode-card" data-mode="both">
+        <div class="mode-card-top">
+          <span>Both Ways</span>
+        </div>
+        <div class="mode-card-desc">Advanced dual-direction mode</div>
+      </button>
+      <button type="button" class="mode-card" data-mode="lan">
+        <div class="mode-card-top">
+          <span>Direct LAN</span>
+        </div>
+        <div class="mode-card-desc" id="mode-lan-desc">Private local network only (10.214.0.0/24)</div>
+      </button>
+    </div>
+  </section>
+
+  <!-- 5. Collapsible Advanced Settings & Live Telemetry -->
+  <details class="advanced-drawer" id="advanced-drawer">
+    <summary>
+      <span>Advanced Settings &amp; Live Telemetry</span>
+      <span class="summary-hint">Throughput chart, devices, active flows, DNS log &amp; config</span>
+    </summary>
+    <div class="advanced-body">
+      <div class="subcard">
+        <h2>
+          <span>Diagnostics &amp; Auto-Fix</span>
+          <span style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="sm" id="doctor-run-btn">Run Diagnostics</button>
+            <button type="button" class="sm primary" id="doctor-recover-btn">Auto-Fix / Recover</button>
+          </span>
+        </h2>
+        <div id="doctor-summary" style="font-size:12.5px;color:var(--muted);margin-bottom:8px">Inspect ADB, AOA, TUN, routes, DNS, and desktop proxy health.</div>
+        <div id="doctor-results" class="scroll-box" style="display:none">
+          <table>
+            <thead>
+              <tr><th>Check</th><th>Status</th><th>Detail</th></tr>
+            </thead>
+            <tbody id="doctor-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="subcard" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+        <div>
+          <div style="font-weight:650">Primary Phone Uplink</div>
+          <div style="font-size:12px;color:var(--muted)">Choose which connected USB device handles default internet traffic.</div>
+        </div>
+        <label class="mono" style="color:var(--muted);display:flex;align-items:center;gap:8px">Primary:
+          <select id="primary-select" aria-label="Primary uplink selector"></select>
+        </label>
+      </div>
+
+      <div class="subcard">
+        <h2>
+          <span>Live Throughput (Mbps)</span>
+          <span class="legend">
+            <span><i class="swatch" style="background:var(--accent)"></i>Rx Mbps</span>
+            <span><i class="swatch" style="background:var(--accent-2)"></i>Tx Mbps</span>
+          </span>
+        </h2>
+        <div class="chart-wrap">
+          <svg class="chart" id="tp-chart" viewBox="0 0 600 140" preserveAspectRatio="none">
+            <line x1="0" y1="35" x2="600" y2="35" stroke="#1e293b" stroke-width="1"/>
+            <line x1="0" y1="70" x2="600" y2="70" stroke="#1e293b" stroke-width="1"/>
+            <line x1="0" y1="105" x2="600" y2="105" stroke="#1e293b" stroke-width="1"/>
+            <polyline id="line-rx" fill="none" stroke="#38bdf8" stroke-width="2.2" points=""/>
+            <polyline id="line-tx" fill="none" stroke="#818cf8" stroke-width="2.2" points=""/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="subcard">
+        <h2><span>Connected Devices &amp; Sessions</span><span class="mono" id="lan-subnet">10.214.0.0/24</span></h2>
+        <div class="scroll-box">
+          <table>
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>Transport</th>
+                <th>Status</th>
+                <th>Mode</th>
+                <th>Virtual LAN IP</th>
+                <th>RTT</th>
+                <th>Rx / Tx</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="devices-body">
+              <tr><td colspan="8" class="empty">Waiting for devices...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="subcard">
+          <h2><span>Active Flows</span><span class="badge badge-muted" id="flow-count">0</span></h2>
+          <div class="scroll-box">
+            <table>
+              <thead>
+                <tr><th>Dir</th><th>Proto</th><th>Src</th><th>Dst</th><th>Device</th><th>Bytes</th></tr>
+              </thead>
+              <tbody id="flows-body">
+                <tr><td colspan="6" class="empty">No active flows</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <h2>
+            <span>DNS Query &amp; Block Log</span>
+            <input id="dns-filter" type="search" placeholder="Filter domain..." style="width:160px;padding:4px 8px;font-size:12px">
+          </h2>
+          <div class="scroll-box">
+            <table>
+              <thead>
+                <tr><th>Name</th><th>Type</th><th>Result</th><th>Upstream</th><th>ms</th></tr>
+              </thead>
+              <tbody id="dns-body">
+                <tr><td colspan="5" class="empty">No DNS queries recorded</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="subcard">
+        <h2>
+          <span>Configuration</span>
+          <button type="button" class="primary sm" id="save-config-btn">Save Config</button>
+        </h2>
+        <div class="form-grid">
+          <label class="field">Preferred Transport
+            <select id="cfg-transport">
+              <option value="auto">auto (MTP-safe ADB first)</option>
+              <option value="adb">adb</option>
+              <option value="aoa">aoa</option>
+              <option value="wifi">wifi (No-USB Wireless)</option>
+            </select>
+          </label>
+          <label class="field">Default Mode
+            <select id="cfg-mode">
+              <option value="forward">forward</option>
+              <option value="reverse">reverse</option>
+              <option value="both">both</option>
+              <option value="lan">lan</option>
+            </select>
+          </label>
+          <label class="field">IPv6 Mode
+            <select id="cfg-ipv6">
+              <option value="auto">auto</option>
+              <option value="v4-only">v4-only</option>
+              <option value="off">off</option>
+            </select>
+          </label>
+          <label class="field">MTU (1280-4096)
+            <input id="cfg-mtu" type="number" min="1280" max="4096" value="1500">
+          </label>
+          <label class="field">SOCKS5 Listen Addr
+            <input id="cfg-socks5" type="text" value="127.0.0.1:1080">
+          </label>
+          <label class="field">HTTP Proxy Listen Addr
+            <input id="cfg-http" type="text" value="127.0.0.1:8080">
+          </label>
+          <label class="field">DNS Mode
+            <select id="cfg-dns-mode">
+              <option value="auto">auto (DoH/DoT ranked)</option>
+              <option value="doh">doh</option>
+              <option value="dot">dot</option>
+              <option value="udp">udp</option>
+            </select>
+          </label>
+          <label class="check">
+            <input id="cfg-aoa-auto" type="checkbox">
+            <span>Allow automatic AOA switch (disables MTP)</span>
+          </label>
+          <label class="check">
+            <input id="cfg-auto-proxy" type="checkbox">
+            <span>Auto-configure desktop browser &amp; app proxy</span>
+          </label>
+          <label class="check">
+            <input id="cfg-mask-ua" type="checkbox">
+            <span>Mask plain-HTTP User-Agent to match phone</span>
+          </label>
+        </div>
+        <label class="field" style="margin-top:10px">DNS Upstreams (one per line)
+          <textarea id="cfg-upstreams" rows="3" class="mono"></textarea>
+        </label>
+      </div>
+    </div>
+  </details>
+</main>
+<div id="toast"></div>
+
+<script>
+(() => {
+  const MAX_HIST = 60;
+  const rxHist = new Array(MAX_HIST).fill(0);
+  const txHist = new Array(MAX_HIST).fill(0);
+  let lastState = null;
+  let configDirty = false;
+  let heroActionBusy = false;
+  let wasConnected = false;
+  let autoTestTimer = null;
+  let wirelessPeers = [];
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = "none"; }, 3000);
+  }
+
+  function fmtBytes(n) {
+    if (!n) return "0 B";
+    const u = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let i = 0, v = Number(n);
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return (i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + u[i];
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]
+    ));
+  }
+
+  function fmtTransport(t) {
+    const k = String(t || "adb").toLowerCase();
+    if (k === "aoa") return "USB AOA";
+    if (k === "wifi") return "WI-FI";
+    return "ADB";
+  }
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    });
+    const text = await res.text();
+    let parsed = {};
+    try { parsed = text ? JSON.parse(text) : {}; } catch (_) {}
+    if (!res.ok) {
+      throw new Error((parsed && parsed.error) || text || ("HTTP " + res.status));
+    }
+    return parsed;
+  }
+
+  async function copyText(text, label) {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      toast("Copied " + (label || text));
+    } catch (_) {
+      toast("Copy failed — select text manually");
+    }
+  }
+
+  function renderChart(rxMbps, txMbps) {
+    rxHist.push(Number(rxMbps) || 0);
+    txHist.push(Number(txMbps) || 0);
+    if (rxHist.length > MAX_HIST) rxHist.shift();
+    if (txHist.length > MAX_HIST) txHist.shift();
+
+    const maxV = Math.max(1, ...rxHist, ...txHist);
+    const pts = (arr) => arr.map((v, i) => {
+      const x = (i / (MAX_HIST - 1)) * 600;
+      const y = 132 - (v / maxV) * 120;
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    $("line-rx").setAttribute("points", pts(rxHist));
+    $("line-tx").setAttribute("points", pts(txHist));
+  }
+
+  function renderHeroAndSetup(data) {
+    const sessions = data.sessions || [];
+    const devices = data.devices || [];
+    const connected = sessions.filter((s) => s.connected);
+    const primarySess = connected.find((s) => s.serial === data.primary) || connected[0] || null;
+    const mode = (primarySess && primarySess.mode) || data.mode || "forward";
+
+    const heroCard = $("hero-card");
+    const indicator = $("hero-indicator");
+    const headline = $("hero-headline");
+    const sub = $("hero-sub");
+    const btn = $("hero-connect-btn");
+
+    const readyDev = devices.find((d) => !d.connected && d.state !== "unauthorized" && d.state !== "offline");
+    const unauthDev = devices.find((d) => !d.connected && d.state === "unauthorized");
+
+    const anyDetected = devices.length > 0 || wirelessPeers.length > 0 || Boolean(primarySess);
+    const anyAuthorized = Boolean(readyDev || primarySess);
+    const isConnected = Boolean(primarySess);
+    const setStep = (idx, done) => {
+      const item = $("step-" + idx);
+      const num = $("step-num-" + idx);
+      if (item) item.classList.toggle("done", done);
+      if (num) num.textContent = done ? "✓" : String(idx);
+    };
+    setStep(1, anyDetected);
+    setStep(2, anyAuthorized);
+    setStep(3, isConnected);
+
+    if (primarySess) {
+      heroCard.className = "card hero-card state-connected";
+      indicator.className = "hero-indicator connected";
+
+      const headlines = {
+        forward: "Connected — Using Your Phone's Internet",
+        reverse: "Connected — Sharing PC Internet With Phone",
+        both: "Connected — Sharing Both Directions",
+        lan: "Connected — Local Network Only"
+      };
+      headline.textContent = headlines[mode] || headlines.forward;
+
+      const phoneName = primarySess.device_name || primarySess.serial || "Android Phone";
+      const transport = fmtTransport(primarySess.transport);
+      const uplink = (primarySess.peer_stats && primarySess.peer_stats.network_type) ? String(primarySess.peer_stats.network_type).trim() : "";
+      const rtt = Number(primarySess.rtt_ms != null ? primarySess.rtt_ms : (data.rtt_ms || 0)).toFixed(1);
+      sub.textContent = `${phoneName} • ${transport}${uplink ? " • Phone: " + uplink : ""} • ${rtt} ms ping`;
+      $("hero-ping-sub").textContent = `${transport} round-trip`;
+
+      if (!heroActionBusy) {
+        btn.disabled = false;
+        btn.className = "btn-hero disconnect";
+        btn.textContent = "Disconnect";
+      }
+
+      $("setup-card").style.display = "none";
+      $("setup-connected-strip").style.display = "flex";
+      $("setup-transport-badge").textContent = uplink ? `${transport} • ${uplink}` : `${transport} Active`;
+      $("bypass-badge").textContent = uplink ? `Hotspot Bypass Active (${uplink})` : "Hotspot Data Bypass Active";
+      $("bypass-badge").className = "badge badge-ok";
+      $("bypass-banner").innerHTML = `<span>Traffic uses native phone sockets (TTL 64, ${uplink ? esc(uplink) + ", " : ""}non-DUN), encrypted-only phone-routed DNS, and transparent HTTP User-Agent masking matching your phone.</span>`;
+    } else if (readyDev) {
+      heroCard.className = "card hero-card state-waiting";
+      indicator.className = "hero-indicator waiting";
+      headline.textContent = "Ready — Plug In Your Android Phone";
+      sub.textContent = `${readyDev.device_name || readyDev.serial} detected over ${fmtTransport(readyDev.transport)}. Click Connect Phone to start.`;
+      $("hero-ping-sub").textContent = "USB link latency";
+
+      if (!heroActionBusy) {
+        btn.disabled = false;
+        btn.className = "btn-hero connect";
+        btn.textContent = "Connect Phone";
+      }
+
+      $("setup-card").style.display = "block";
+      $("setup-connected-strip").style.display = "none";
+      $("bypass-badge").textContent = "Hotspot Data Bypass Ready";
+      $("bypass-badge").className = "badge badge-ok";
+    } else if (unauthDev) {
+      heroCard.className = "card hero-card state-waiting";
+      indicator.className = "hero-indicator waiting";
+      headline.textContent = "Ready — Plug In Your Android Phone";
+      sub.textContent = `Phone detected (${unauthDev.serial}), waiting for you to tap "Allow USB debugging" on your phone screen.`;
+      $("hero-ping-sub").textContent = "USB link latency";
+
+      if (!heroActionBusy) {
+        btn.disabled = true;
+        btn.className = "btn-hero idle";
+        btn.textContent = "Allow USB Debugging on Phone";
+      }
+
+      $("setup-card").style.display = "block";
+      $("setup-connected-strip").style.display = "none";
+      $("bypass-badge").textContent = "Hotspot Data Bypass Ready";
+      $("bypass-badge").className = "badge badge-ok";
+    } else {
+      heroCard.className = "card hero-card";
+      indicator.className = "hero-indicator";
+      headline.textContent = "Ready — Plug In Your Android Phone";
+      sub.textContent = "Connect your phone with a USB cable to use its internet on this computer without turning on mobile hotspot.";
+      $("hero-ping-sub").textContent = "USB link latency";
+
+      if (!heroActionBusy) {
+        btn.disabled = true;
+        btn.className = "btn-hero idle";
+        btn.textContent = "Waiting for USB Phone...";
+      }
+
+      $("setup-card").style.display = "block";
+      $("setup-connected-strip").style.display = "none";
+      $("bypass-badge").textContent = "Hotspot Data Bypass Ready";
+      $("bypass-badge").className = "badge badge-ok";
+    }
+  }
+
+  function renderRouting(data) {
+    const tun = data.tun || {};
+    const sysProxy = data.system_proxy || {};
+    const p = data.proxy || {};
+    const socks5 = p.socks5_addr || "127.0.0.1:1080";
+    const http = p.http_addr || "127.0.0.1:8080";
+
+    $("proxy-socks5-val").textContent = socks5;
+    $("proxy-http-val").textContent = http;
+
+    const tunPill = $("tun-pill");
+    const badge = $("routing-badge");
+    const banner = $("routing-banner");
+    const text = $("routing-status-text");
+    const setupWrap = $("setup-tun-wrap");
+    const setupBtn = $("setup-tun-btn");
+    const autoProxyBtn = $("toggle-auto-proxy-btn");
+    const autoProxyEnabled = Boolean(data.config && data.config.Proxy && data.config.Proxy.AutoSystemProxy);
+    if (autoProxyBtn) {
+      autoProxyBtn.textContent = autoProxyEnabled
+        ? "Browser & App Auto-Proxy: ON (Turn Off)"
+        : "Turn On Browser & App Auto-Proxy (No Password)";
+      autoProxyBtn.className = autoProxyEnabled ? "primary" : "";
+    }
+
+    if (tun.available && tun.reason === "gateway active") {
+      tunPill.textContent = "Full System Internet";
+      tunPill.className = "pill pill-ok";
+      badge.textContent = "TUN Active";
+      badge.className = "badge badge-ok";
+      banner.className = "status-banner ok";
+      text.textContent = `Full System-Wide Internet (TUN Active${tun.name ? " on " + tun.name : ""}) — every app, browser, terminal, and game routes through USB automatically.`;
+      setupWrap.style.display = "none";
+    } else if (sysProxy.active) {
+      tunPill.textContent = "Browser & App Auto-Proxy";
+      tunPill.className = "pill pill-info";
+      badge.textContent = "Auto-Proxy";
+      badge.className = "badge badge-ok";
+      banner.className = "status-banner info";
+      text.textContent = "Automatic Browser & App Routing Active (No Password Needed) — browsers and desktop apps automatically use your phone's connection.";
+      setupWrap.style.display = "flex";
+      if (autoProxyBtn) autoProxyBtn.style.display = "inline-flex";
+      if (!setupBtn.dataset.busy) {
+        setupBtn.textContent = "Upgrade to Full System-Wide Internet (Terminal & Games)";
+      }
+    } else {
+      tunPill.textContent = "Manual Proxy";
+      tunPill.className = "pill";
+      badge.textContent = "Manual Proxy";
+      badge.className = "badge badge-muted";
+      banner.className = "status-banner warn";
+      text.textContent = `Point any browser or app to SOCKS5 (${socks5}) or HTTP (${http}), or turn on 1-click Browser & App Auto-Proxy / System-Wide TUN below.`;
+      setupWrap.style.display = "flex";
+      if (autoProxyBtn) autoProxyBtn.style.display = sysProxy.available === false ? "none" : "inline-flex";
+      if (!setupBtn.dataset.busy) {
+        setupBtn.textContent = "Enable Full System-Wide Internet";
+      }
+    }
+  }
+
+  function renderDevices(data) {
+    const sessions = new Map((data.sessions || []).map((s) => [s.serial, s]));
+    const rows = [];
+    const seen = new Set();
+
+    for (const d of (data.devices || [])) {
+      seen.add(d.serial);
+      rows.push({ device: d, session: sessions.get(d.serial) || null });
+    }
+    for (const s of (data.sessions || [])) {
+      if (!seen.has(s.serial)) {
+        rows.push({
+          device: {
+            serial: s.serial,
+            device_name: s.device_name,
+            state: s.connected ? "device" : "disconnected",
+            transport: s.transport,
+            mode: s.mode,
+            connected: s.connected,
+            primary: data.primary === s.serial,
+            ipv4: s.ipv4,
+            ipv6: s.ipv6,
+            rtt_ms: s.rtt_ms,
+            rx_bytes: s.rx_bytes,
+            tx_bytes: s.tx_bytes
+          },
+          session: s
+        });
+      }
+    }
+
+    const sel = $("primary-select");
+    const curSel = sel.value;
+    sel.innerHTML = `<option value="">(auto)</option>` + rows
+      .filter((r) => r.device.connected)
+      .map((r) => `<option value="${esc(r.device.serial)}"${data.primary === r.device.serial ? " selected" : ""}>${esc(r.device.device_name || r.device.serial)} (${esc(r.device.serial)})</option>`)
+      .join("");
+    if (data.primary) sel.value = data.primary;
+    else if (curSel) sel.value = curSel;
+
+    const tbody = $("devices-body");
+    if (rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty">No devices attached — plug in via USB or run <code>tetherx up</code></td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = rows.map(({ device, session }) => {
+      const serial = device.serial;
+      const tKind = String((session && session.transport) || device.transport || "adb").toLowerCase();
+      let tBadge = `<span class="badge badge-adb">ADB</span>`;
+      if (tKind === "aoa") tBadge = `<span class="badge badge-aoa">AOA</span>`;
+      else if (tKind === "wifi") tBadge = `<span class="badge badge-wifi">WI-FI</span>`;
+      const isPrimary = data.primary === serial;
+      const connected = Boolean((session && session.connected) || device.connected);
+      const statusText = (session && session.status) || (connected ? "connected" : (device.state || "offline"));
+      const sBadge = connected
+        ? `<span class="badge badge-ok">${esc(statusText)}</span>`
+        : `<span class="badge badge-warn">${esc(statusText)}</span>`;
+      const mode = (session && session.mode) || device.mode || "-";
+      const ip4 = (session && session.ipv4) || device.ipv4 || "-";
+      const ip6 = (session && session.ipv6) || device.ipv6 || "";
+      const rtt = connected ? `${Number((session && session.rtt_ms) || device.rtt_ms || 0).toFixed(2)} ms` : "--";
+      const rx = (session && session.rx_bytes) || device.rx_bytes || 0;
+      const tx = (session && session.tx_bytes) || device.tx_bytes || 0;
+
+      const actions = connected
+        ? `${isPrimary ? `<span class="badge badge-ok">PRIMARY</span>` : `<button type="button" class="sm primary" data-act="primary" data-serial="${esc(serial)}">Set Primary</button>`}
+           <button type="button" class="sm" data-act="down" data-serial="${esc(serial)}">Down</button>`
+        : `<button type="button" class="sm primary" data-act="up" data-serial="${esc(serial)}">Up</button>`;
+
+      return `<tr>
+        <td><div><strong>${esc(device.device_name || serial)}</strong></div><div class="mono" style="color:var(--muted)">${esc(serial)}</div></td>
+        <td>${tBadge}</td>
+        <td>${sBadge}</td>
+        <td class="mono">${esc(mode)}</td>
+        <td class="mono"><div>${esc(ip4)}</div>${ip6 ? `<div style="color:var(--muted)">${esc(ip6)}</div>` : ""}</td>
+        <td class="mono">${esc(rtt)}</td>
+        <td class="mono">${fmtBytes(rx)} / ${fmtBytes(tx)}</td>
+        <td>${actions}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  function renderFlows(flows) {
+    $("flow-count").textContent = String((flows || []).length);
+    const tbody = $("flows-body");
+    if (!flows || flows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">No active flows</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = flows.slice(0, 100).map((f) => `<tr>
+      <td><span class="badge badge-muted">${esc(f.direction)}</span></td>
+      <td class="mono">${esc(f.protocol)}</td>
+      <td class="mono">${esc(f.src)}</td>
+      <td class="mono">${esc(f.dst)}</td>
+      <td class="mono">${esc(f.serial || "-")}</td>
+      <td class="mono">${fmtBytes(f.rx_bytes)} / ${fmtBytes(f.tx_bytes)}</td>
+    </tr>`).join("");
+  }
+
+  function renderDNS(logs) {
+    const q = ($("dns-filter").value || "").trim().toLowerCase();
+    const filtered = (logs || []).filter((e) => !q || String(e.name || "").toLowerCase().includes(q));
+    const tbody = $("dns-body");
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">No matching DNS queries</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = filtered.slice(0, 100).map((e) => {
+      let badge = `<span class="badge badge-muted">${esc(e.rcode)}</span>`;
+      if (e.blocked) badge = `<span class="badge badge-danger">BLOCKED</span>`;
+      else if (e.cached) badge = `<span class="badge badge-ok">CACHED</span>`;
+      return `<tr>
+        <td class="mono">${esc(e.name)}</td>
+        <td class="mono">${esc(e.type)}</td>
+        <td>${badge}</td>
+        <td class="mono">${esc(e.upstream)}</td>
+        <td class="mono">${Number(e.latency_ms || 0).toFixed(2)}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  function renderConfig(cfg) {
+    if (!cfg) return;
+    if (cfg.Network && cfg.Network.SubnetV4) {
+      $("lan-subnet").textContent = cfg.Network.SubnetV4 + (cfg.Network.SubnetV6 ? " + " + cfg.Network.SubnetV6 : "");
+      $("mode-lan-desc").textContent = `Private local network only (${cfg.Network.SubnetV4})`;
+    }
+    if (configDirty) return;
+    $("cfg-transport").value = (cfg.Transport && cfg.Transport.Preferred) || "auto";
+    $("cfg-aoa-auto").checked = Boolean(cfg.Transport && cfg.Transport.AOAAutoSwitch);
+    $("cfg-auto-proxy").checked = Boolean(cfg.Proxy && cfg.Proxy.AutoSystemProxy);
+    $("cfg-mode").value = (cfg.Network && cfg.Network.Mode) || "both";
+    $("cfg-ipv6").value = (cfg.Network && cfg.Network.IPv6Mode) || "auto";
+    $("cfg-mtu").value = (cfg.Network && cfg.Network.MTU) || 1500;
+    $("cfg-mask-ua").checked = !(cfg.Network && cfg.Network.MaskUserAgent === false);
+    $("cfg-socks5").value = (cfg.Proxy && cfg.Proxy.Socks5Addr) || "";
+    $("cfg-http").value = (cfg.Proxy && cfg.Proxy.HTTPAddr) || "";
+    $("cfg-dns-mode").value = (cfg.DNS && cfg.DNS.Mode) || "auto";
+    $("cfg-upstreams").value = ((cfg.DNS && cfg.DNS.Upstreams) || []).join("\n");
+  }
+
+  function applyTelemetry(data) {
+    lastState = data;
+    $("kpi-rx").textContent = `${Number(data.rx_mbps || 0).toFixed(2)} Mbps`;
+    $("kpi-tx").textContent = `${Number(data.tx_mbps || 0).toFixed(2)} Mbps`;
+    $("kpi-rx-total").textContent = `${fmtBytes(data.total_rx_bytes)} total`;
+    $("kpi-tx-total").textContent = `${fmtBytes(data.total_tx_bytes)} total`;
+    const hasConnected = (data.sessions || []).some((s) => s.connected);
+    $("kpi-rtt").textContent = hasConnected ? `${Number(data.rtt_ms || 0).toFixed(2)} ms` : "-- ms";
+
+    for (const btn of $("mode-toggle").querySelectorAll("button[data-mode]")) {
+      btn.classList.toggle("active", btn.dataset.mode === data.mode);
+    }
+
+    renderHeroAndSetup(data);
+    renderRouting(data);
+    renderChart(data.rx_mbps, data.tx_mbps);
+    renderDevices(data);
+    renderFlows(data.flows);
+    renderDNS(data.dns_logs);
+    renderConfig(data.config);
+
+    if (hasConnected && !wasConnected) {
+      clearTimeout(autoTestTimer);
+      autoTestTimer = setTimeout(() => { runSelfTest(true); }, 2000);
+      refreshWirelessPeers();
+    } else if (!hasConnected && wasConnected) {
+      clearTimeout(autoTestTimer);
+      refreshWirelessPeers();
+    }
+    wasConnected = hasConnected;
+  }
+
+  async function refreshWirelessPeers() {
+    try {
+      const res = await fetch("/api/wireless/peers").then((r) => r.json());
+      wirelessPeers = (res && res.peers) ? res.peers : [];
+      const container = $("wireless-peers-list");
+      if (!wirelessPeers.length) {
+        container.textContent = "No wireless phones paired yet.";
+        return;
+      }
+      container.innerHTML = wirelessPeers.map((p) => {
+        const label = p.name || p.device_id;
+        const badge = p.connected
+          ? `<span class="badge badge-ok">Connected</span>`
+          : `<span class="badge badge-muted">Paired</span>`;
+        const ssid = p.ssid ? ` • ${esc(p.ssid)}` : "";
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;margin-top:6px;background:rgba(9,13,22,0.45)">
+          <div><strong>${esc(label)}</strong> <span style="color:var(--muted)">(${esc(p.host)}:${esc(p.port)}${ssid})</span> ${badge}</div>
+          <button type="button" class="sm" data-unpair="${esc(p.device_id)}">Unpair</button>
+        </div>`;
+      }).join("");
+    } catch (_) {}
+  }
+
+  $("wireless-pair-btn").addEventListener("click", async () => {
+    const input = $("wireless-pair-uri");
+    const val = (input.value || "").trim();
+    if (!val) {
+      toast("Enter the 6-digit pairing code from your phone first");
+      return;
+    }
+    const payload = /^tetherx:\/\//i.test(val) ? { uri: val } : { code: val };
+    const btn = $("wireless-pair-btn");
+    btn.disabled = true;
+    btn.textContent = "Pairing...";
+    try {
+      const peer = await postJSON("/api/wireless/pair", payload);
+      input.value = "";
+      toast("Paired wireless phone: " + (peer.name || peer.device_id));
+      await refreshWirelessPeers();
+    } catch (err) {
+      toast("Wireless pairing failed: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Pair Phone";
+    }
+  });
+
+  $("wireless-peers-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-unpair]");
+    if (!btn) return;
+    const id = btn.dataset.unpair;
+    try {
+      const res = await fetch("/api/wireless/peers?id=" + encodeURIComponent(id), { method: "DELETE" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      toast("Unpaired " + id);
+      await refreshWirelessPeers();
+    } catch (err) {
+      toast("Unpair failed: " + err.message);
+    }
+  });
+
+  async function runDoctor(recover) {
+    const summary = $("doctor-summary");
+    const wrap = $("doctor-results");
+    const body = $("doctor-body");
+    summary.textContent = recover ? "Running diagnostics and auto-recovery..." : "Running diagnostics...";
+    try {
+      const rep = await postJSON("/api/doctor", { recover: Boolean(recover) });
+      const checks = (rep && rep.checks) || [];
+      summary.textContent = (rep.healthy ? "All checks healthy" : "Issues detected") + (rep.recovered ? " (stale state recovered)" : "");
+      body.innerHTML = checks.map((c) => {
+        const st = String(c.status || "info").toLowerCase();
+        const cls = st === "ok" ? "badge-ok" : (st === "warn" ? "badge-warn" : (st === "fail" || st === "error" ? "badge-danger" : "badge-muted"));
+        return `<tr><td class="mono">${esc(c.name)}</td><td><span class="badge ${cls}">${esc(st)}</span></td><td>${esc(c.detail)}</td></tr>`;
+      }).join("");
+      wrap.style.display = checks.length ? "block" : "none";
+      toast(summary.textContent);
+    } catch (err) {
+      summary.textContent = "Diagnostics failed: " + err.message;
+      toast("Diagnostics failed: " + err.message);
+    }
+  }
+
+  $("doctor-run-btn").addEventListener("click", () => runDoctor(false));
+  $("doctor-recover-btn").addEventListener("click", () => runDoctor(true));
+
+  $("hero-connect-btn").addEventListener("click", async () => {
+    if (!lastState || heroActionBusy) return;
+    const connected = (lastState.sessions || []).filter((s) => s.connected);
+    const devices = lastState.devices || [];
+    const btn = $("hero-connect-btn");
+
+    heroActionBusy = true;
+    btn.disabled = true;
+    try {
+      if (connected.length > 0) {
+        const serial = lastState.primary || connected[0].serial;
+        btn.textContent = "Disconnecting...";
+        const updated = await postJSON("/api/down", { serial });
+        toast("Disconnected phone");
+        heroActionBusy = false;
+        if (updated && updated.sessions) applyTelemetry(updated);
+      } else {
+        const readyDev = devices.find((d) => !d.connected && d.state !== "unauthorized" && d.state !== "offline");
+        if (!readyDev) {
+          toast("No ready USB phone found");
+          heroActionBusy = false;
+          renderHeroAndSetup(lastState);
+          return;
+        }
+        btn.textContent = "Connecting...";
+        const updated = await postJSON("/api/up", { serial: readyDev.serial });
+        toast("Connected to " + (readyDev.device_name || readyDev.serial));
+        heroActionBusy = false;
+        if (updated && updated.sessions) applyTelemetry(updated);
+      }
+    } catch (err) {
+      heroActionBusy = false;
+      toast("Connection action failed: " + err.message);
+      if (lastState) renderHeroAndSetup(lastState);
+    }
+  });
+
+  async function runSelfTest(isAuto) {
+    const btn = $("selftest-btn");
+    const statusText = $("selftest-status-text");
+    const errBox = $("selftest-error");
+    const grid = $("selftest-results");
+
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = "Testing...";
+    statusText.textContent = isAuto ? "Auto-testing phone uplink..." : "Probing phone uplink, DNS, and HTTPS...";
+    errBox.style.display = "none";
+
+    try {
+      const res = await postJSON("/api/selftest", {});
+      if (res && res.ok) {
+        statusText.textContent = "Passed" + (res.transport ? ` via ${fmtTransport(res.transport)}` : "");
+        errBox.style.display = "none";
+      } else {
+        statusText.textContent = "Check failed";
+        errBox.textContent = (res && res.error) || "Unable to reach the internet through your phone.";
+        errBox.style.display = "flex";
+      }
+
+      $("st-ip").textContent = (res && res.external_ip) || "--";
+      const dnsLat = (res && res.dns_latency_ms != null) ? ` (${Number(res.dns_latency_ms).toFixed(1)} ms)` : "";
+      const dnsEnc = res && res.dns_upstream ? (res.dns_encrypted ? "Encrypted • " : "Plaintext • ") : "";
+      $("st-dns").textContent = (res && res.dns_upstream) ? `${dnsEnc}${res.dns_upstream}${dnsLat}` : "--";
+      $("st-https").textContent = (res && res.https_latency_ms != null) ? `${Number(res.https_latency_ms).toFixed(1)} ms` : "--";
+      if (res && res.hotspot_bypass) {
+        const uaTag = res.user_agent_masked ? "HTTP UA Masked" : "HTTP UA Unmasked";
+        $("st-bypass").textContent = `TTL 64 • Non-DUN • ${uaTag}`;
+      } else if (res && res.via_phone === false) {
+        $("st-bypass").textContent = "Not routed via phone";
+      } else {
+        $("st-bypass").textContent = (res && res.ttl_mode) || "--";
+      }
+      grid.style.display = "grid";
+    } catch (err) {
+      statusText.textContent = "Test failed";
+      errBox.textContent = err.message || "Self-test request failed";
+      errBox.style.display = "flex";
+      grid.style.display = "none";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Test Connection Now";
+    }
+  }
+
+  $("selftest-btn").addEventListener("click", () => runSelfTest(false));
+
+  $("toggle-auto-proxy-btn").addEventListener("click", async () => {
+    const btn = $("toggle-auto-proxy-btn");
+    const base = (lastState && lastState.config) ? structuredClone(lastState.config) : {};
+    const cur = Boolean(base.Proxy && base.Proxy.AutoSystemProxy);
+    const next = !cur;
+    base.Proxy = {
+      ...(base.Proxy || {}),
+      AutoSystemProxy: next
+    };
+    btn.disabled = true;
+    try {
+      await postJSON("/api/config", base);
+      $("cfg-auto-proxy").checked = next;
+      const fresh = await fetch("/api/status").then((r) => r.json()).catch(() => null);
+      if (fresh) applyTelemetry(fresh);
+      toast(next ? "Browser & App Auto-Proxy enabled" : "Browser & App Auto-Proxy turned off");
+    } catch (err) {
+      toast("Failed to toggle Auto-Proxy: " + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("setup-tun-btn").addEventListener("click", async () => {
+    const btn = $("setup-tun-btn");
+    const resWrap = $("setup-tun-result");
+    const msgEl = $("setup-tun-msg");
+    const cmdWrap = $("setup-tun-cmd-wrap");
+    const cmdEl = $("setup-tun-cmd");
+
+    btn.disabled = true;
+    btn.dataset.busy = "1";
+    const prevLabel = btn.textContent;
+    btn.textContent = "Checking system-wide TUN...";
+
+    try {
+      const res = await postJSON("/api/setup-tun", {});
+      resWrap.style.display = "block";
+      msgEl.className = "status-banner " + (res.ok ? "ok" : "warn");
+      msgEl.textContent = res.message || (res.ok ? "Full system-wide internet is enabled." : "Administrator permission is required to enable TUN.");
+      if (res.command) {
+        cmdEl.textContent = res.command;
+        cmdWrap.style.display = "flex";
+      } else {
+        cmdWrap.style.display = "none";
+      }
+      toast(res.message || (res.ok ? "System-wide internet enabled" : "Run the shown command to enable TUN"));
+    } catch (err) {
+      resWrap.style.display = "block";
+      msgEl.className = "status-banner err";
+      msgEl.textContent = "Setup failed: " + err.message;
+      cmdWrap.style.display = "none";
+      toast("TUN setup failed: " + err.message);
+    } finally {
+      delete btn.dataset.busy;
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      if (lastState) renderRouting(lastState);
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    const copyBtn = e.target.closest("button[data-copy-target]");
+    if (!copyBtn) return;
+    const target = $(copyBtn.dataset.copyTarget);
+    if (target) copyText(target.textContent.trim(), copyBtn.dataset.copyTarget === "setup-tun-cmd" ? "command" : target.textContent.trim());
+  });
+
+  $("primary-select").addEventListener("change", async (e) => {
+    const serial = e.target.value;
+    if (!serial) return;
+    try {
+      await postJSON("/api/primary", { serial });
+      toast("Primary uplink set to " + serial);
+    } catch (err) {
+      toast("Failed: " + err.message);
+    }
+  });
+
+  $("mode-toggle").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-mode]");
+    if (!btn) return;
+    const mode = btn.dataset.mode;
+    try {
+      const updated = await postJSON("/api/mode", { serial: "", mode });
+      if (updated && updated.mode) applyTelemetry(updated);
+      toast("Sharing mode set to " + mode);
+    } catch (err) {
+      toast("Mode change failed: " + err.message);
+    }
+  });
+
+  $("devices-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const serial = btn.dataset.serial;
+    try {
+      if (act === "primary") {
+        await postJSON("/api/primary", { serial });
+        toast("Primary set to " + serial);
+      } else if (act === "up") {
+        await postJSON("/api/up", { serial });
+        toast("Connecting " + serial + "...");
+      } else if (act === "down") {
+        await postJSON("/api/down", { serial });
+        toast("Disconnected " + serial);
+      }
+    } catch (err) {
+      toast("Action failed: " + err.message);
+    }
+  });
+
+  $("dns-filter").addEventListener("input", () => {
+    if (lastState) renderDNS(lastState.dns_logs);
+  });
+
+  for (const id of ["cfg-transport", "cfg-aoa-auto", "cfg-auto-proxy", "cfg-mask-ua", "cfg-mode", "cfg-ipv6", "cfg-mtu", "cfg-socks5", "cfg-http", "cfg-dns-mode", "cfg-upstreams"]) {
+    $(id).addEventListener("input", () => { configDirty = true; });
+    $(id).addEventListener("change", () => { configDirty = true; });
+  }
+
+  $("save-config-btn").addEventListener("click", async () => {
+    const base = (lastState && lastState.config) ? structuredClone(lastState.config) : {};
+    base.Transport = {
+      ...(base.Transport || {}),
+      Preferred: $("cfg-transport").value,
+      AOAAutoSwitch: $("cfg-aoa-auto").checked
+    };
+    base.Network = {
+      ...(base.Network || {}),
+      Mode: $("cfg-mode").value,
+      IPv6Mode: $("cfg-ipv6").value,
+      MTU: Number($("cfg-mtu").value) || 1500,
+      MaskUserAgent: $("cfg-mask-ua").checked
+    };
+    base.Proxy = {
+      ...(base.Proxy || {}),
+      Socks5Addr: $("cfg-socks5").value.trim(),
+      HTTPAddr: $("cfg-http").value.trim(),
+      AutoSystemProxy: $("cfg-auto-proxy").checked
+    };
+    base.DNS = {
+      ...(base.DNS || {}),
+      Mode: $("cfg-dns-mode").value,
+      Upstreams: $("cfg-upstreams").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    };
+    try {
+      await postJSON("/api/config", base);
+      configDirty = false;
+      toast("Configuration saved");
+    } catch (err) {
+      toast("Save failed: " + err.message);
+    }
+  });
+
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onopen = () => {
+      $("ws-dot").className = "dot live";
+      $("ws-text").textContent = "Live";
+    };
+    ws.onmessage = (ev) => {
+      try {
+        applyTelemetry(JSON.parse(ev.data));
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      $("ws-dot").className = "dot err";
+      $("ws-text").textContent = "Reconnecting";
+      setTimeout(connectWS, 1500);
+    };
+    ws.onerror = () => ws.close();
+  }
+
+  fetch("/api/status").then((r) => r.json()).then(applyTelemetry).catch(() => {});
+  refreshWirelessPeers();
+  connectWS();
+})();
+</script>
+</body>
+</html>

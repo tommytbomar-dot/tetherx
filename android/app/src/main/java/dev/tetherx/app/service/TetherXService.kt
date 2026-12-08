@@ -1,0 +1,1797 @@
+package dev.tetherx.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
+import android.hardware.usb.UsbAccessory
+import android.hardware.usb.UsbManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.BatteryManager
+import android.os.Binder
+import android.os.Build
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.system.OsConstants
+import android.webkit.WebSettings
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import dev.tetherx.app.net.AndroidOutboundNetwork
+import dev.tetherx.app.net.ForwardProxyEngine
+import dev.tetherx.app.net.SessionEngineFrameSink
+import dev.tetherx.app.net.SplitTunnelMode
+import dev.tetherx.app.net.SplitTunnelPolicy
+import dev.tetherx.app.net.SplitTunnelStore
+import dev.tetherx.app.proto.TxProto
+import dev.tetherx.app.transport.AdbTransportListener
+import dev.tetherx.app.transport.AoaTransportHandler
+import dev.tetherx.app.transport.WifiDirectController
+import dev.tetherx.app.transport.WifiDirectInfo
+import dev.tetherx.app.transport.WirelessTransportListener
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.max
+
+data class ServiceState(
+    val running: Boolean = false,
+    val connected: Boolean = false,
+    val transport: String = "none",
+    val mode: String = "forward",
+    val status: String = "idle",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val virtualIpv4: String = "",
+    val virtualIpv6: String = "",
+    val mtu: Int = TetherXService.DEFAULT_MTU,
+    val dnsServers: List<String> = emptyList(),
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val rxMbps: Double = 0.0,
+    val txMbps: Double = 0.0,
+    val rttMs: Double = 0.0,
+    val physicalNetworkAvailable: Boolean = false,
+    val physicalNetworkType: String = "",
+    val vpnConsentRequired: Boolean = false,
+    val vpnActive: Boolean = false,
+    val wirelessEnabled: Boolean = false,
+    val wirelessPort: Int = 0,
+    val wirelessSsid: String = "",
+    val wirelessPassphrase: String = "",
+    val wirelessHost: String = "",
+    val wirelessPairCode: String = "",
+    val wirelessLinkType: String = "",
+    val wirelessPairingUri: String = "",
+    val wirelessError: String? = null,
+    val lastError: String? = null,
+)
+
+/**
+ * Foreground [VpnService] managing TX v1 transport sessions, physical non-VPN network binding
+ * for Forward Tether, split-tunneled TUN routing for Reverse Tether & Virtual LAN, and WakeLock.
+ */
+class TetherXService : VpnService() {
+
+    interface VpnBuilderAdapter {
+        fun setSession(session: String)
+        fun setMtu(mtu: Int)
+        fun addAddress(address: String, prefixLength: Int)
+        fun addRoute(address: String, prefixLength: Int)
+        fun addDnsServer(address: String)
+        fun addAllowedApplication(packageName: String)
+        fun addDisallowedApplication(packageName: String)
+        fun setBlocking(blocking: Boolean)
+        fun allowFamily(family: Int) {}
+    }
+
+    private class AndroidVpnBuilder(
+        private val rawBuilder: VpnService.Builder,
+    ) : VpnBuilderAdapter {
+        private val disallowed = LinkedHashSet<String>()
+        private val allowed = LinkedHashSet<String>()
+
+        override fun setSession(session: String) {
+            rawBuilder.setSession(session)
+        }
+
+        override fun setMtu(mtu: Int) {
+            rawBuilder.setMtu(mtu)
+        }
+
+        override fun addAddress(address: String, prefixLength: Int) {
+            rawBuilder.addAddress(address, prefixLength)
+        }
+
+        override fun addRoute(address: String, prefixLength: Int) {
+            rawBuilder.addRoute(address, prefixLength)
+        }
+
+        override fun addDnsServer(address: String) {
+            rawBuilder.addDnsServer(address)
+        }
+
+        override fun addAllowedApplication(packageName: String) {
+            if (packageName != SELF_PACKAGE) {
+                allowed.add(packageName)
+            }
+        }
+
+        override fun addDisallowedApplication(packageName: String) {
+            disallowed.add(packageName)
+        }
+
+        override fun setBlocking(blocking: Boolean) {
+            rawBuilder.setBlocking(blocking)
+        }
+
+        override fun allowFamily(family: Int) {
+            rawBuilder.allowFamily(family)
+        }
+
+        fun establish(): ParcelFileDescriptor? {
+            // Android's VpnService.Builder throws UnsupportedOperationException if both
+            // addAllowedApplication and addDisallowedApplication are invoked on the same builder.
+            // In allowlist mode, omitting SELF_PACKAGE excludes TetherX automatically.
+            if (allowed.isNotEmpty()) {
+                var addedAny = false
+                for (pkg in allowed) {
+                    if (pkg != SELF_PACKAGE) {
+                        runCatching {
+                            rawBuilder.addAllowedApplication(pkg)
+                            addedAny = true
+                        }
+                    }
+                }
+                if (!addedAny) {
+                    runCatching { rawBuilder.addDisallowedApplication(SELF_PACKAGE) }
+                }
+            } else {
+                for (pkg in disallowed) {
+                    runCatching { rawBuilder.addDisallowedApplication(pkg) }
+                }
+                if (SELF_PACKAGE !in disallowed) {
+                    runCatching { rawBuilder.addDisallowedApplication(SELF_PACKAGE) }
+                }
+            }
+            return rawBuilder.establish()
+        }
+    }
+
+    internal data class PhysicalNetworkCandidate<K>(
+        val key: K,
+        val hasInternet: Boolean,
+        val notVpn: Boolean,
+        val isDun: Boolean = false,
+        val isValidated: Boolean = false,
+        val transportType: String = "other",
+    )
+
+    companion object {
+        const val SELF_PACKAGE = "dev.tetherx.app"
+        const val DEFAULT_MTU = 1500
+        const val DEFAULT_LAN_IPV4 = "10.214.0.10"
+        const val DEFAULT_LAN_IPV6 = "fd7e:7e40::10"
+        const val DEFAULT_DNS_IPV4 = "10.214.0.1"
+        private const val MAIN_ACTIVITY_CLASS = "dev.tetherx.app.ui.MainActivity"
+
+        const val ACTION_START = "dev.tetherx.app.action.START"
+        const val ACTION_STOP = "dev.tetherx.app.action.STOP"
+        const val ACTION_ATTACH_AOA = "dev.tetherx.app.action.ATTACH_AOA"
+        const val ACTION_START_WIRELESS = "dev.tetherx.app.action.START_WIRELESS"
+        const val ACTION_STOP_WIRELESS = "dev.tetherx.app.action.STOP_WIRELESS"
+        const val ACTION_SET_MODE = "dev.tetherx.app.action.SET_MODE"
+        const val ACTION_RELOAD_POLICY = "dev.tetherx.app.action.RELOAD_POLICY"
+        const val ACTION_VPN_CONSENT_GRANTED = "dev.tetherx.app.action.VPN_CONSENT_GRANTED"
+
+        const val EXTRA_MODE = "mode"
+        const val EXTRA_REQUEST_VPN_CONSENT = "request_vpn_consent"
+
+        private const val CHANNEL_ID = "tetherx_bridge"
+        private const val CONSENT_CHANNEL_ID = "tetherx_consent"
+        private const val NOTIFICATION_ID = 1001
+        private const val CONSENT_NOTIFICATION_ID = 1002
+        private const val TUN_OUT_QUEUE_CAP = 512
+
+        private val _stateFlow = MutableStateFlow(ServiceState())
+        val stateFlow: StateFlow<ServiceState> = _stateFlow.asStateFlow()
+
+        private val activeInstance = AtomicReference<TetherXService?>(null)
+
+        fun attachActiveTransport(transportName: String, input: InputStream, output: OutputStream): Boolean {
+            val service = activeInstance.get() ?: return false
+            service.attachTransport(transportName, input, output)
+            return true
+        }
+
+        fun normalizeMode(mode: String?): String? {
+            val normalized = mode?.trim()?.lowercase().orEmpty()
+            return if (normalized in setOf("both", "forward", "reverse", "lan")) normalized else null
+        }
+
+        fun requiresVpn(mode: String): Boolean = when (mode.lowercase()) {
+            "forward", "" -> false
+            "both", "reverse", "lan" -> true
+            else -> true
+        }
+
+        internal fun isEligiblePhysicalNetwork(candidate: PhysicalNetworkCandidate<*>): Boolean =
+            candidate.hasInternet && candidate.notVpn && !candidate.isDun
+
+        internal fun isEligiblePhysicalNetwork(caps: NetworkCapabilities?): Boolean {
+            if (caps == null) return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_DUN)
+        }
+
+        internal fun <K> selectBestPhysicalNetwork(
+            candidates: Iterable<PhysicalNetworkCandidate<K>>,
+            activeNetworkKey: K? = null,
+            cellularOnly: Boolean = false,
+        ): PhysicalNetworkCandidate<K>? {
+            return candidates
+                .asSequence()
+                .filter {
+                    isEligiblePhysicalNetwork(it) &&
+                        (!cellularOnly || it.transportType.equals("cellular", ignoreCase = true))
+                }
+                .maxWithOrNull(
+                    compareBy<PhysicalNetworkCandidate<K>>(
+                        { it.isValidated },
+                        { !cellularOnly && activeNetworkKey != null && it.key == activeNetworkKey },
+                        { transportPriority(it.transportType) },
+                    ),
+                )
+        }
+
+        internal fun <K> selectBestPhysicalNetworkKey(
+            candidates: Iterable<PhysicalNetworkCandidate<K>>,
+            activeNetworkKey: K? = null,
+            cellularOnly: Boolean = false,
+        ): K? = selectBestPhysicalNetwork(candidates, activeNetworkKey, cellularOnly)?.key
+
+        private fun transportPriority(transportType: String): Int = when (transportType.lowercase()) {
+            "ethernet" -> 3
+            "wifi" -> 2
+            "cellular" -> 1
+            else -> 0
+        }
+
+        private fun <K> toPhysicalNetworkCandidate(
+            key: K,
+            caps: NetworkCapabilities,
+        ): PhysicalNetworkCandidate<K> {
+            val transportType = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                else -> "other"
+            }
+            return PhysicalNetworkCandidate(
+                key = key,
+                hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                isDun = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_DUN),
+                isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                transportType = transportType,
+            )
+        }
+
+        fun allowsForward(mode: String): Boolean = when (mode.lowercase()) {
+            "both", "forward", "lan", "" -> true
+            "reverse" -> false
+            else -> true
+        }
+
+        fun resolveHandshakeStatus(requestedMode: String, vpnPrepared: Boolean): String =
+            if (requiresVpn(requestedMode) && !vpnPrepared) "pending_vpn_consent" else "ok"
+
+        /**
+         * Configures [builder] for Reverse Tether or Virtual LAN routing while ALWAYS
+         * excluding [SELF_PACKAGE] (`dev.tetherx.app`) to prevent VPN routing loops.
+         */
+        fun configureVpnBuilder(
+            builder: VpnBuilderAdapter,
+            config: TxProto.HelloPayload,
+            policy: SplitTunnelPolicy,
+        ): VpnBuilderAdapter {
+            configureVpnCore(builder, config)
+
+            // ALWAYS disallow dev.tetherx.app regardless of ALL / EXCLUDE_SELECTED / INCLUDE_SELECTED mode.
+            builder.addDisallowedApplication(SELF_PACKAGE)
+
+            when (policy.mode) {
+                SplitTunnelMode.ALL -> Unit
+                SplitTunnelMode.EXCLUDE_SELECTED -> {
+                    for (pkg in policy.packages) {
+                        val trimmed = pkg.trim()
+                        if (trimmed.isNotEmpty() && trimmed != SELF_PACKAGE) {
+                            builder.addDisallowedApplication(trimmed)
+                        }
+                    }
+                }
+                SplitTunnelMode.INCLUDE_SELECTED -> {
+                    for (pkg in policy.packages) {
+                        val trimmed = pkg.trim()
+                        if (trimmed.isNotEmpty() && trimmed != SELF_PACKAGE) {
+                            builder.addAllowedApplication(trimmed)
+                        }
+                    }
+                }
+            }
+            return builder
+        }
+
+        fun configureVpnBuilder(
+            builder: VpnService.Builder,
+            config: TxProto.HelloPayload,
+            policy: SplitTunnelPolicy,
+        ): VpnService.Builder {
+            configureVpnCore(DirectVpnBuilder(builder), config)
+
+            val filtered = policy.packages.asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != SELF_PACKAGE }
+                .toList()
+            if (policy.mode == SplitTunnelMode.INCLUDE_SELECTED && filtered.isNotEmpty()) {
+                var addedAny = false
+                for (pkg in filtered) {
+                    runCatching {
+                        builder.addAllowedApplication(pkg)
+                        addedAny = true
+                    }
+                }
+                if (!addedAny) {
+                    runCatching { builder.addDisallowedApplication(SELF_PACKAGE) }
+                }
+            } else {
+                runCatching { builder.addDisallowedApplication(SELF_PACKAGE) }
+                if (policy.mode == SplitTunnelMode.EXCLUDE_SELECTED) {
+                    for (pkg in filtered) {
+                        runCatching { builder.addDisallowedApplication(pkg) }
+                    }
+                }
+            }
+            return builder
+        }
+
+        private fun configureVpnCore(builder: VpnBuilderAdapter, config: TxProto.HelloPayload) {
+            val mode = config.mode.ifBlank { "forward" }.lowercase()
+            val mtu = if (config.mtu in 576..65535) config.mtu else DEFAULT_MTU
+            val ipv4 = config.ipv4.ifBlank { DEFAULT_LAN_IPV4 }
+            val ipv6 = config.ipv6.trim()
+
+            builder.setSession("TetherX")
+            builder.setMtu(mtu)
+            builder.setBlocking(true)
+
+            builder.addAddress(ipv4, 24)
+            builder.allowFamily(OsConstants.AF_INET)
+            if (mode == "lan") {
+                builder.addRoute(deriveIpv4SubnetPrefix(ipv4), 24)
+            } else {
+                builder.addRoute("0.0.0.0", 0)
+            }
+
+            if (ipv6.isNotBlank()) {
+                builder.addAddress(ipv6, 64)
+                builder.allowFamily(OsConstants.AF_INET6)
+                if (mode == "lan") {
+                    builder.addRoute(deriveIpv6SubnetPrefix(ipv6), 64)
+                } else {
+                    builder.addRoute("::", 0)
+                }
+            }
+
+            if (mode != "lan") {
+                val dnsList = if (config.dns.isNotEmpty()) config.dns else listOf(DEFAULT_DNS_IPV4)
+                for (dns in dnsList) {
+                    val trimmed = dns.trim()
+                    if (trimmed.isNotEmpty()) {
+                        builder.addDnsServer(trimmed)
+                    }
+                }
+            }
+        }
+
+        private class DirectVpnBuilder(
+            private val rawBuilder: VpnService.Builder,
+        ) : VpnBuilderAdapter {
+            override fun setSession(session: String) { rawBuilder.setSession(session) }
+            override fun setMtu(mtu: Int) { rawBuilder.setMtu(mtu) }
+            override fun addAddress(address: String, prefixLength: Int) { rawBuilder.addAddress(address, prefixLength) }
+            override fun addRoute(address: String, prefixLength: Int) { rawBuilder.addRoute(address, prefixLength) }
+            override fun addDnsServer(address: String) { rawBuilder.addDnsServer(address) }
+            override fun addAllowedApplication(packageName: String) { rawBuilder.addAllowedApplication(packageName) }
+            override fun addDisallowedApplication(packageName: String) { rawBuilder.addDisallowedApplication(packageName) }
+            override fun setBlocking(blocking: Boolean) { rawBuilder.setBlocking(blocking) }
+            override fun allowFamily(family: Int) { rawBuilder.allowFamily(family) }
+        }
+
+        private fun deriveIpv4SubnetPrefix(ipv4: String): String {
+            return runCatching {
+                val bytes = InetAddress.getByName(ipv4).address
+                if (bytes.size == 4) {
+                    bytes[3] = 0
+                    InetAddress.getByAddress(bytes).hostAddress ?: "10.214.0.0"
+                } else {
+                    "10.214.0.0"
+                }
+            }.getOrDefault("10.214.0.0")
+        }
+
+        private fun deriveIpv6SubnetPrefix(ipv6: String): String {
+            return runCatching {
+                val bytes = InetAddress.getByName(ipv6).address
+                if (bytes.size != 16) return@runCatching "fd7e:7e40::"
+                for (i in 8 until 16) {
+                    bytes[i] = 0
+                }
+                formatCanonicalIpv6(bytes)
+            }.getOrDefault("fd7e:7e40::")
+        }
+
+        private fun formatCanonicalIpv6(bytes: ByteArray): String {
+            val words = IntArray(8) { i ->
+                ((bytes[i * 2].toInt() and 0xFF) shl 8) or (bytes[i * 2 + 1].toInt() and 0xFF)
+            }
+            var bestStart = -1
+            var bestLen = 0
+            var curStart = -1
+            var curLen = 0
+            for (i in words.indices) {
+                if (words[i] == 0) {
+                    if (curStart < 0) {
+                        curStart = i
+                        curLen = 1
+                    } else {
+                        curLen++
+                    }
+                    if (curLen > bestLen) {
+                        bestStart = curStart
+                        bestLen = curLen
+                    }
+                } else {
+                    curStart = -1
+                    curLen = 0
+                }
+            }
+            if (bestLen < 2) bestStart = -1
+
+            val sb = StringBuilder()
+            var i = 0
+            while (i < 8) {
+                if (i == bestStart) {
+                    sb.append("::")
+                    i += bestLen
+                    continue
+                }
+                if (i > 0 && (bestStart < 0 || i != bestStart + bestLen)) {
+                    sb.append(':')
+                }
+                sb.append(Integer.toHexString(words[i]))
+                i++
+            }
+            return sb.toString()
+        }
+    }
+
+    inner class LocalBinder : Binder() {
+        fun getService(): TetherXService = this@TetherXService
+    }
+
+    private val localBinder = LocalBinder()
+    val stateFlow: StateFlow<ServiceState> get() = Companion.stateFlow
+
+    private lateinit var splitTunnelStore: SplitTunnelStore
+    private lateinit var connectivityManager: ConnectivityManager
+    private lateinit var notificationManager: NotificationManager
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val physicalNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
+    private val physicalNetwork = AtomicReference<Network?>(null)
+    private val physicalNetworkType = AtomicReference("")
+    private val networkCallbackRegistered = AtomicBoolean(false)
+    private val cachedUserAgent = AtomicReference<String?>(null)
+
+    private fun resolveDefaultUserAgent(): String {
+        cachedUserAgent.get()?.let { return it }
+        val ua = runCatching { WebSettings.getDefaultUserAgent(applicationContext) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val ver = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "16"
+                val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+                "Mozilla/5.0 (Linux; Android $ver; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+            }
+        cachedUserAgent.compareAndSet(null, ua)
+        return cachedUserAgent.get() ?: ua
+    }
+
+    private val sessionLock = Any()
+    private var currentSession: SessionEngine? = null
+    private var currentForwardEngine: ForwardProxyEngine? = null
+    private var activeHelloConfig: TxProto.HelloPayload = TxProto.HelloPayload(
+        mode = "forward",
+        ipv4 = DEFAULT_LAN_IPV4,
+        ipv6 = DEFAULT_LAN_IPV6,
+        mtu = DEFAULT_MTU,
+        dns = listOf(DEFAULT_DNS_IPV4),
+    )
+
+    private val vpnLock = Any()
+    private var tunPfd: ParcelFileDescriptor? = null
+    private var tunReaderThread: Thread? = null
+    private var tunWriterThread: Thread? = null
+    private val tunOutboundQueue = ArrayBlockingQueue<ByteArray>(TUN_OUT_QUEUE_CAP)
+    private val tunRunning = AtomicBoolean(false)
+
+    private var adbListener: AdbTransportListener? = null
+    private var wirelessListener: WirelessTransportListener? = null
+    private var wifiDirectController: WifiDirectController? = null
+    private val wirelessEnabled = AtomicBoolean(false)
+    private val cellularHoldRegistered = AtomicBoolean(false)
+    private var latestWifiDirectInfo = WifiDirectInfo()
+    private var aoaHandler: AoaTransportHandler<UsbAccessory>? = null
+    private var aoaReceiver: BroadcastReceiver? = null
+    private val aoaReceiverRegistered = AtomicBoolean(false)
+    private var statsScheduler: ScheduledExecutorService? = null
+    private var lastStatsTimeMs: Long = 0L
+    private var lastNotifRefreshMs: Long = 0L
+    private var lastRxBytes: Long = 0L
+    private var lastTxBytes: Long = 0L
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        val config = synchronized(sessionLock) { activeHelloConfig }
+        val connected = synchronized(sessionLock) { currentSession != null }
+        if (connected && requiresVpn(config.mode) && VpnService.prepare(this) == null) {
+            establishOrUpdateVpn(config)
+        }
+    }
+
+    private val physicalNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val caps = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull()
+            if (caps != null) {
+                if (isEligiblePhysicalNetwork(caps)) {
+                    physicalNetworks[network] = caps
+                } else {
+                    physicalNetworks.remove(network)
+                }
+                reselectPhysicalNetwork()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (isEligiblePhysicalNetwork(networkCapabilities)) {
+                physicalNetworks[network] = networkCapabilities
+            } else {
+                physicalNetworks.remove(network)
+            }
+            reselectPhysicalNetwork()
+        }
+
+        override fun onLost(network: Network) {
+            physicalNetworks.remove(network)
+            reselectPhysicalNetwork()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance.set(this)
+        splitTunnelStore = SplitTunnelStore(this)
+        splitTunnelStore.registerChangeListener(prefListener)
+        connectivityManager = getSystemService(ConnectivityManager::class.java)
+        notificationManager = getSystemService(NotificationManager::class.java)
+
+        val powerManager = getSystemService(PowerManager::class.java)
+        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TetherX::SessionWakeLock").apply {
+            setReferenceCounted(false)
+        }
+
+        createNotificationChannels()
+        initAoaTransport()
+        registerPhysicalNetworkRequest()
+        startStatsTicker()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        if (intent?.action == SERVICE_INTERFACE) {
+            return super.onBind(intent)
+        }
+        return localBinder
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopServiceAndSession()
+                return START_NOT_STICKY
+            }
+
+            ACTION_START_WIRELESS -> {
+                ensureRunningForeground()
+                startWirelessTransport()
+                return START_STICKY
+            }
+
+            ACTION_STOP_WIRELESS -> {
+                stopWirelessTransport()
+                return START_STICKY
+            }
+
+            ACTION_SET_MODE -> {
+                val mode = normalizeMode(intent.getStringExtra(EXTRA_MODE))
+                if (!_stateFlow.value.running) {
+                    if (mode != null) {
+                        synchronized(sessionLock) {
+                            activeHelloConfig = activeHelloConfig.copy(mode = mode)
+                        }
+                        updateState { it.copy(mode = mode) }
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (mode != null) {
+                    applyLocalModeChange(mode)
+                }
+                return START_STICKY
+            }
+
+            ACTION_RELOAD_POLICY -> {
+                val cfg = synchronized(sessionLock) { activeHelloConfig }
+                if (_stateFlow.value.connected && requiresVpn(cfg.mode) && VpnService.prepare(this) == null) {
+                    establishOrUpdateVpn(cfg)
+                }
+                return START_STICKY
+            }
+
+            ACTION_VPN_CONSENT_GRANTED -> {
+                val cfg = synchronized(sessionLock) { activeHelloConfig }
+                if (VpnService.prepare(this) == null) {
+                    cancelConsentNotification()
+                    if (_stateFlow.value.connected && requiresVpn(cfg.mode)) {
+                        val established = establishOrUpdateVpn(cfg)
+                        val newStatus = if (established) "active" else "error"
+                        updateState {
+                            it.copy(
+                                status = newStatus,
+                                vpnConsentRequired = !established,
+                                vpnActive = established,
+                            )
+                        }
+                        synchronized(sessionLock) { currentSession }?.sendControl(
+                            TxProto.ControlPayload(mode = cfg.mode, mtu = cfg.mtu, status = newStatus),
+                        )
+                        refreshForegroundNotification()
+                    } else {
+                        updateState { it.copy(vpnConsentRequired = false) }
+                    }
+                }
+                return START_STICKY
+            }
+
+            ACTION_ATTACH_AOA -> {
+                val requestedMode = normalizeMode(intent.getStringExtra(EXTRA_MODE))
+                if (requestedMode != null && !_stateFlow.value.running) {
+                    synchronized(sessionLock) {
+                        activeHelloConfig = activeHelloConfig.copy(mode = requestedMode)
+                    }
+                    updateState { it.copy(mode = requestedMode) }
+                }
+                ensureRunningForeground()
+                val accessory = IntentCompat.getParcelableExtra(
+                    intent,
+                    UsbManager.EXTRA_ACCESSORY,
+                    UsbAccessory::class.java,
+                )
+                if (accessory != null) {
+                    aoaHandler?.attachAccessory(accessory)
+                } else {
+                    aoaHandler?.scanAndAttach()
+                }
+                return START_STICKY
+            }
+
+            ACTION_START, null -> {
+                val requestedMode = normalizeMode(intent?.getStringExtra(EXTRA_MODE))
+                if (requestedMode != null) {
+                    synchronized(sessionLock) {
+                        activeHelloConfig = activeHelloConfig.copy(mode = requestedMode)
+                    }
+                    updateState { it.copy(mode = requestedMode) }
+                }
+                ensureRunningForeground()
+                aoaHandler?.scanAndAttach()
+                return START_STICKY
+            }
+
+            else -> {
+                ensureRunningForeground()
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onRevoke() {
+        teardownVpn()
+        val cfg = synchronized(sessionLock) { activeHelloConfig }
+        if (_stateFlow.value.connected && requiresVpn(cfg.mode)) {
+            postVpnConsentNotification()
+            updateState {
+                it.copy(
+                    status = "pending_vpn_consent",
+                    vpnConsentRequired = true,
+                    vpnActive = false,
+                )
+            }
+            synchronized(sessionLock) { currentSession }?.sendControl(
+                TxProto.ControlPayload(mode = cfg.mode, status = "pending_vpn_consent"),
+            )
+            refreshForegroundNotification()
+        }
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        activeInstance.compareAndSet(this, null)
+        runCatching { splitTunnelStore.unregisterChangeListener(prefListener) }
+        stopStatsTicker()
+        stopAdbListener()
+        stopWirelessTransport()
+        teardownAoaTransport()
+        closeActiveSession()
+        teardownVpn()
+        releaseWakeLock()
+        unregisterPhysicalNetworkRequest()
+        updateState {
+            ServiceState(
+                running = false,
+                connected = false,
+                mode = it.mode,
+                status = "idle",
+            )
+        }
+        super.onDestroy()
+    }
+
+    private fun ensureRunningForeground() {
+        val state = _stateFlow.value
+        val nextState = state.copy(
+            running = true,
+            status = if (state.connected) state.status else "listening",
+        )
+        _stateFlow.value = nextState
+        startForegroundWithNotification(buildStatusNotification(nextState))
+        startAdbListener()
+    }
+
+    private fun stopServiceAndSession() {
+        stopAdbListener()
+        stopWirelessTransport()
+        aoaHandler?.close()
+        closeActiveSession()
+        teardownVpn()
+        cancelConsentNotification()
+        releaseWakeLock()
+        updateState {
+            ServiceState(
+                running = false,
+                connected = false,
+                mode = it.mode,
+                status = "idle",
+            )
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun startAdbListener() {
+        if (adbListener?.isRunning == true) return
+        val listener = AdbTransportListener { input, output ->
+            attachTransport("adb", input, output)
+        }
+        runCatching {
+            listener.start()
+            adbListener = listener
+        }.onFailure { err ->
+            updateState { it.copy(lastError = err.message ?: "ADB listener failed") }
+        }
+    }
+
+    private fun stopAdbListener() {
+        adbListener?.stop()
+        adbListener = null
+    }
+
+    private fun wirelessDeviceId(): String {
+        val raw = runCatching {
+            android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID,
+            )
+        }.getOrNull().orEmpty().trim()
+        if (raw.isNotEmpty()) {
+            return "tx-" + raw.take(12)
+        }
+        return (Build.MODEL ?: "android").replace(Regex("[^A-Za-z0-9_-]"), "-")
+    }
+
+    private fun startWirelessTransport() {
+        if (!wirelessEnabled.compareAndSet(false, true)) {
+            refreshWirelessState()
+            return
+        }
+        requestCellularNetworkHold()
+        reselectPhysicalNetwork()
+
+        val listener = wirelessListener ?: WirelessTransportListener.forAndroid(
+            context = this,
+            deviceIdProvider = { wirelessDeviceId() },
+            deviceNameProvider = { Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android" },
+            onPaired = { refreshWirelessState() },
+        ) { input, output ->
+            attachTransport("wifi", input, output)
+        }.also { wirelessListener = it }
+
+        runCatching {
+            listener.start()
+        }.onFailure { err ->
+            wirelessEnabled.set(false)
+            releaseCellularNetworkHold()
+            updateState {
+                it.copy(
+                    wirelessEnabled = false,
+                    wirelessError = err.message ?: "Unable to start wireless TLS listener",
+                )
+            }
+            return
+        }
+
+        val endpoint = WifiDirectController.detectBestWirelessEndpoint()
+        if (endpoint.kind != "hotspot" && endpoint.kind != "wifi") {
+            val p2p = wifiDirectController ?: WifiDirectController(this) { info ->
+                latestWifiDirectInfo = info
+                refreshWirelessState()
+            }.also { wifiDirectController = it }
+            p2p.startGroup()
+        }
+        refreshWirelessState()
+    }
+
+    private fun stopWirelessTransport() {
+        val wasEnabled = wirelessEnabled.getAndSet(false)
+        wifiDirectController?.stopGroup()
+        wirelessListener?.stop()
+        wirelessListener = null
+        latestWifiDirectInfo = WifiDirectInfo()
+        releaseCellularNetworkHold()
+        if (wasEnabled) {
+            reselectPhysicalNetwork()
+        }
+        synchronized(sessionLock) {
+            if (currentSession?.transportName == "wifi") {
+                currentSession?.close()
+                currentForwardEngine?.closeAll()
+            }
+        }
+        updateState {
+            it.copy(
+                wirelessEnabled = false,
+                wirelessPort = 0,
+                wirelessSsid = "",
+                wirelessPassphrase = "",
+                wirelessHost = "",
+                wirelessPairCode = "",
+                wirelessLinkType = "",
+                wirelessPairingUri = "",
+                wirelessError = null,
+            )
+        }
+    }
+
+    private fun refreshWirelessState() {
+        val enabled = wirelessEnabled.get()
+        if (!enabled) return
+        val listener = wirelessListener
+        val info = latestWifiDirectInfo
+        val detected = WifiDirectController.detectBestWirelessEndpoint()
+        val host = when {
+            detected.ip.isNotBlank() -> detected.ip
+            info.active && info.ownerIp.isNotBlank() -> info.ownerIp
+            else -> ""
+        }
+        val linkType = when {
+            detected.kind.isNotBlank() -> detected.kind
+            info.active -> "wifi_direct"
+            else -> ""
+        }
+        val pairCode = listener?.currentPairToken().orEmpty()
+        val deviceModel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+        val uri = if (listener != null && listener.isRunning && host.isNotBlank()) {
+            listener.buildPairingUri(
+                deviceId = wirelessDeviceId(),
+                host = host,
+                deviceName = deviceModel,
+                ssid = info.ssid,
+                psk = info.passphrase,
+            )
+        } else {
+            ""
+        }
+        updateState {
+            it.copy(
+                wirelessEnabled = true,
+                wirelessPort = listener?.boundPort ?: WirelessTransportListener.DEFAULT_PORT,
+                wirelessSsid = info.ssid,
+                wirelessPassphrase = info.passphrase,
+                wirelessHost = host,
+                wirelessPairCode = pairCode,
+                wirelessLinkType = linkType,
+                wirelessPairingUri = uri,
+                wirelessError = if (host.isNotBlank()) null else info.error,
+            )
+        }
+    }
+
+    private val cellularHoldCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val caps = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull()
+            if (caps != null && isEligiblePhysicalNetwork(caps)) {
+                physicalNetworks[network] = caps
+                reselectPhysicalNetwork()
+            }
+        }
+    }
+
+    private fun requestCellularNetworkHold() {
+        if (!cellularHoldRegistered.compareAndSet(false, true)) return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            connectivityManager.requestNetwork(req, cellularHoldCallback)
+        }.onFailure {
+            cellularHoldRegistered.set(false)
+        }
+    }
+
+    private fun releaseCellularNetworkHold() {
+        if (!cellularHoldRegistered.compareAndSet(true, false)) return
+        runCatching { connectivityManager.unregisterNetworkCallback(cellularHoldCallback) }
+    }
+
+    private fun initAoaTransport() {
+        val usbManager = runCatching { getSystemService(UsbManager::class.java) }.getOrNull() ?: return
+        val handler = AoaTransportHandler.forAndroid(
+            context = this,
+            usbManager = usbManager,
+            onTransportAttached = { input, output ->
+                attachTransport("aoa", input, output)
+            },
+            onAccessoryError = { message ->
+                updateState { it.copy(lastError = message) }
+            },
+        )
+        val receiver = AoaTransportHandler.createBroadcastReceiver(handler)
+        aoaHandler = handler
+        aoaReceiver = receiver
+        if (aoaReceiverRegistered.compareAndSet(false, true)) {
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    receiver,
+                    AoaTransportHandler.broadcastIntentFilter(),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+            }.onFailure {
+                aoaReceiverRegistered.set(false)
+            }
+        }
+    }
+
+    private fun teardownAoaTransport() {
+        if (aoaReceiverRegistered.compareAndSet(true, false)) {
+            runCatching { aoaReceiver?.let(::unregisterReceiver) }
+        }
+        aoaReceiver = null
+        aoaHandler?.close()
+        aoaHandler = null
+    }
+
+    /**
+     * Attaches an incoming transport stream pair (ADB or USB AOA) as the active TX v1 session.
+     */
+    fun attachTransport(transportName: String, input: InputStream, output: OutputStream) {
+        ensureRunningForeground()
+
+        lateinit var newSession: SessionEngine
+        lateinit var newForward: ForwardProxyEngine
+
+        synchronized(sessionLock) {
+            currentSession?.close()
+            currentForwardEngine?.closeAll()
+            teardownVpn()
+
+            val desiredMode = _stateFlow.value.mode.ifBlank { "forward" }
+            val sessionHolder = AtomicReference<SessionEngine?>()
+
+            // ForwardProxyEngine writes through the SessionEngine created right below.
+            val lazySink = object : dev.tetherx.app.net.FrameSink {
+                private fun sink(): SessionEngineFrameSink? =
+                    sessionHolder.get()?.let(::SessionEngineFrameSink)
+
+                override fun sendTcpOpenAck(streamId: Int, statusCode: Long, initialWindow: Long): Boolean =
+                    sink()?.sendTcpOpenAck(streamId, statusCode, initialWindow) ?: false
+
+                override fun sendTcpData(streamId: Int, data: ByteArray): Boolean =
+                    sink()?.sendTcpData(streamId, data) ?: false
+
+                override fun sendTcpWindow(streamId: Int, creditDelta: Long): Boolean =
+                    sink()?.sendTcpWindow(streamId, creditDelta) ?: false
+
+                override fun sendTcpClose(streamId: Int, closeFlags: Byte): Boolean =
+                    sink()?.sendTcpClose(streamId, closeFlags) ?: false
+
+                override fun sendUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload): Boolean =
+                    sink()?.sendUdpDatagram(flowId, payload) ?: false
+
+                override fun sendIcmpReply(seqId: Int, payload: TxProto.IcmpPayload): Boolean =
+                    sink()?.sendIcmpReply(seqId, payload) ?: false
+            }
+
+            newForward = ForwardProxyEngine(
+                outboundNetworkProvider = { currentPhysicalNetwork()?.let(::AndroidOutboundNetwork) },
+                frameSink = lazySink,
+            )
+
+            val deviceModel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+            newSession = SessionEngine(
+                transportName = transportName,
+                input = input,
+                output = output,
+                listener = createSessionListener(transportName, newForward, sessionHolder),
+                deviceId = if (transportName == "wifi") wirelessDeviceId() else "",
+                deviceName = deviceModel,
+                initialMode = desiredMode,
+                userAgent = resolveDefaultUserAgent(),
+                sendInitialHello = true,
+                keepaliveIntervalMs = if (transportName == "wifi") 3_000L else SessionEngine.DEFAULT_KEEPALIVE_INTERVAL_MS,
+                deadTimeoutMs = if (transportName == "wifi") 10_000L else SessionEngine.DEFAULT_DEAD_TIMEOUT_MS,
+            )
+            sessionHolder.set(newSession)
+
+            currentForwardEngine = newForward
+            currentSession = newSession
+            lastRxBytes = 0L
+            lastTxBytes = 0L
+            lastStatsTimeMs = System.currentTimeMillis()
+        }
+
+        acquireWakeLock()
+        updateState {
+            it.copy(
+                running = true,
+                connected = false,
+                transport = transportName,
+                status = "handshaking",
+                lastError = null,
+            )
+        }
+        refreshForegroundNotification()
+        newSession.start()
+    }
+
+    private fun createSessionListener(
+        transportName: String,
+        forwardEngine: ForwardProxyEngine,
+        sessionHolder: AtomicReference<SessionEngine?>,
+    ): SessionListener = object : SessionListener {
+
+        override fun onHello(payload: TxProto.HelloPayload): TxProto.HelloPayload {
+            val requestedMode = payload.mode.ifBlank { _stateFlow.value.mode.ifBlank { "forward" } }.lowercase()
+            val normalized = payload.copy(
+                mode = requestedMode,
+                ipv4 = payload.ipv4.ifBlank { DEFAULT_LAN_IPV4 },
+                mtu = if (payload.mtu in 576..65535) payload.mtu else DEFAULT_MTU,
+                dns = if (payload.dns.isNotEmpty()) payload.dns else listOf(DEFAULT_DNS_IPV4),
+            )
+            synchronized(sessionLock) {
+                activeHelloConfig = normalized
+            }
+
+            val vpnPrepared = VpnService.prepare(this@TetherXService) == null
+            val status = resolveHandshakeStatus(requestedMode, vpnPrepared)
+            val vpnReady = if (requiresVpn(requestedMode) && vpnPrepared) {
+                establishOrUpdateVpn(normalized)
+            } else {
+                teardownVpn()
+                false
+            }
+
+            if (status == "pending_vpn_consent") {
+                postVpnConsentNotification()
+            } else {
+                cancelConsentNotification()
+            }
+
+            updateState {
+                it.copy(
+                    running = true,
+                    connected = true,
+                    transport = transportName,
+                    mode = requestedMode,
+                    status = if (status == "pending_vpn_consent") "pending_vpn_consent" else "active",
+                    deviceId = normalized.deviceId,
+                    deviceName = normalized.deviceName.ifBlank { Build.MODEL ?: "Android" },
+                    virtualIpv4 = normalized.ipv4,
+                    virtualIpv6 = normalized.ipv6,
+                    mtu = normalized.mtu,
+                    dnsServers = normalized.dns,
+                    vpnConsentRequired = status == "pending_vpn_consent",
+                    vpnActive = vpnReady,
+                    lastError = null,
+                )
+            }
+            refreshForegroundNotification()
+
+            return TxProto.HelloPayload(
+                version = TxProto.VERSION.toInt(),
+                deviceId = normalized.deviceId,
+                deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android",
+                capabilities = listOf("forward", "reverse", "lan", "ipv6"),
+                mode = requestedMode,
+                ipv4 = normalized.ipv4,
+                ipv6 = normalized.ipv6,
+                mtu = normalized.mtu,
+                dns = normalized.dns,
+                status = status,
+                userAgent = resolveDefaultUserAgent(),
+            )
+        }
+
+        override fun onHelloAck(payload: TxProto.HelloPayload) {
+            updateState {
+                it.copy(
+                    connected = true,
+                    transport = transportName,
+                    status = if (it.vpnConsentRequired) "pending_vpn_consent" else "active",
+                )
+            }
+            refreshForegroundNotification()
+        }
+
+        override fun onIpPacket(packet: ByteArray) {
+            if (packet.isEmpty() || !tunRunning.get()) return
+            if (!tunOutboundQueue.offer(packet)) {
+                // Drop oldest packet if Android TUN consumer is backpressured so readLoop never blocks.
+                tunOutboundQueue.poll()
+                tunOutboundQueue.offer(packet)
+            }
+        }
+
+        override fun onTcpOpen(streamId: Int, payload: TxProto.TcpOpenPayload) {
+            if (!allowsForward(_stateFlow.value.mode)) {
+                sessionHolder.get()?.sendTcpOpenAck(streamId, ForwardProxyEngine.STATUS_ERROR, 0L)
+                return
+            }
+            forwardEngine.handleTcpOpen(streamId, payload)
+        }
+
+        override fun onTcpData(streamId: Int, data: ByteArray) {
+            forwardEngine.handleTcpData(streamId, data)
+        }
+
+        override fun onTcpWindow(streamId: Int, creditDelta: Long) {
+            forwardEngine.handleTcpWindow(streamId, creditDelta)
+        }
+
+        override fun onTcpClose(streamId: Int, closeFlags: Byte) {
+            forwardEngine.handleTcpClose(streamId, closeFlags)
+        }
+
+        override fun onUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload) {
+            if (!allowsForward(_stateFlow.value.mode)) return
+            forwardEngine.handleUdpDatagram(flowId, payload)
+        }
+
+        override fun onIcmpEcho(seqId: Int, payload: TxProto.IcmpPayload) {
+            if (!allowsForward(_stateFlow.value.mode)) return
+            forwardEngine.handleIcmpEcho(seqId, payload)
+        }
+
+        override fun onControl(payload: TxProto.ControlPayload) {
+            val nextMode = resolveControlMode(payload)
+            val updated = synchronized(sessionLock) {
+                activeHelloConfig = activeHelloConfig.copy(
+                    mode = nextMode,
+                    mtu = if (payload.mtu in 576..65535) payload.mtu else activeHelloConfig.mtu,
+                    dns = if (payload.dnsServers.isNotEmpty()) payload.dnsServers else activeHelloConfig.dns,
+                )
+                activeHelloConfig
+            }
+
+            val vpnPrepared = VpnService.prepare(this@TetherXService) == null
+            val needVpn = requiresVpn(updated.mode)
+            val status: String
+            val vpnReady: Boolean
+            if (needVpn && !vpnPrepared) {
+                teardownVpn()
+                postVpnConsentNotification()
+                status = "pending_vpn_consent"
+                vpnReady = false
+            } else if (needVpn) {
+                cancelConsentNotification()
+                vpnReady = establishOrUpdateVpn(updated)
+                status = if (vpnReady) "applied" else "error"
+            } else {
+                cancelConsentNotification()
+                teardownVpn()
+                vpnReady = false
+                status = "applied"
+            }
+
+            updateState {
+                it.copy(
+                    mode = updated.mode,
+                    mtu = updated.mtu,
+                    dnsServers = updated.dns,
+                    status = if (status == "pending_vpn_consent") "pending_vpn_consent" else "active",
+                    vpnConsentRequired = status == "pending_vpn_consent",
+                    vpnActive = vpnReady,
+                )
+            }
+            sessionHolder.get()?.sendControl(
+                TxProto.ControlPayload(
+                    mode = updated.mode,
+                    mtu = updated.mtu,
+                    status = status,
+                ),
+            )
+            refreshForegroundNotification()
+        }
+
+        override fun onRttUpdated(rttMs: Double) {
+            updateState { it.copy(rttMs = rttMs) }
+        }
+
+        override fun onClosed(error: Throwable?) {
+            forwardEngine.closeAll()
+            val shouldCleanup = synchronized(sessionLock) {
+                if (currentSession === sessionHolder.get()) {
+                    currentSession = null
+                    currentForwardEngine = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldCleanup) {
+                teardownVpn()
+                releaseWakeLock()
+                updateState {
+                    it.copy(
+                        connected = false,
+                        transport = "none",
+                        status = if (it.running) "listening" else "idle",
+                        vpnActive = false,
+                        rxMbps = 0.0,
+                        txMbps = 0.0,
+                        lastError = error?.message,
+                    )
+                }
+                refreshForegroundNotification()
+            }
+        }
+    }
+
+    private fun resolveControlMode(payload: TxProto.ControlPayload): String {
+        if (payload.mode.isNotBlank()) return payload.mode.lowercase()
+        val fwd = payload.enableForward
+        val rev = payload.enableReverse
+        if (fwd == null && rev == null) return _stateFlow.value.mode.ifBlank { "forward" }
+        val f = fwd ?: allowsForward(_stateFlow.value.mode)
+        val r = rev ?: (_stateFlow.value.mode in setOf("both", "reverse"))
+        return when {
+            f && r -> "both"
+            f -> "forward"
+            r -> "reverse"
+            else -> "lan"
+        }
+    }
+
+    private fun applyLocalModeChange(mode: String) {
+        val sess: SessionEngine?
+        val updated: TxProto.HelloPayload
+        synchronized(sessionLock) {
+            sess = currentSession
+            activeHelloConfig = activeHelloConfig.copy(mode = mode)
+            updated = activeHelloConfig
+        }
+
+        if (sess == null) {
+            updateState { it.copy(mode = mode) }
+            refreshForegroundNotification()
+            return
+        }
+
+        val vpnPrepared = VpnService.prepare(this) == null
+        val needVpn = requiresVpn(mode)
+        val status: String
+        val vpnReady: Boolean
+        if (needVpn && !vpnPrepared) {
+            teardownVpn()
+            postVpnConsentNotification()
+            status = "pending_vpn_consent"
+            vpnReady = false
+        } else if (needVpn) {
+            cancelConsentNotification()
+            vpnReady = establishOrUpdateVpn(updated)
+            status = if (vpnReady) "active" else "error"
+        } else {
+            cancelConsentNotification()
+            teardownVpn()
+            vpnReady = false
+            status = "active"
+        }
+
+        updateState {
+            it.copy(
+                mode = mode,
+                status = if (status == "pending_vpn_consent") "pending_vpn_consent" else "active",
+                vpnConsentRequired = status == "pending_vpn_consent",
+                vpnActive = vpnReady,
+            )
+        }
+        sess.sendControl(
+            TxProto.ControlPayload(
+                mode = mode,
+                enableForward = allowsForward(mode),
+                enableReverse = mode == "both" || mode == "reverse",
+                status = status,
+            ),
+        )
+        refreshForegroundNotification()
+    }
+
+    private fun establishOrUpdateVpn(config: TxProto.HelloPayload): Boolean {
+        if (VpnService.prepare(this) != null) {
+            return false
+        }
+        val policy = splitTunnelStore.loadPolicy()
+        synchronized(vpnLock) {
+            stopTunPumpsLocked()
+            val adapter = AndroidVpnBuilder(Builder())
+            configureVpnBuilder(adapter, config, policy)
+            val pfd = runCatching { adapter.establish() }.getOrNull() ?: return false
+            tunPfd = pfd
+            physicalNetwork.get()?.let { net ->
+                runCatching { setUnderlyingNetworks(arrayOf(net)) }
+            }
+            startTunPumpsLocked(pfd, config.mtu)
+            return true
+        }
+    }
+
+    private fun teardownVpn() {
+        synchronized(vpnLock) {
+            stopTunPumpsLocked()
+        }
+    }
+
+    private fun startTunPumpsLocked(pfd: ParcelFileDescriptor, mtu: Int) {
+        tunOutboundQueue.clear()
+        tunRunning.set(true)
+        val fd = pfd.fileDescriptor
+        val readBufSize = max(mtu + 128, 4096)
+
+        tunReaderThread = Thread({
+            val inp = FileInputStream(fd)
+            val buf = ByteArray(readBufSize)
+            try {
+                while (tunRunning.get()) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    val pkt = buf.copyOf(n)
+                    synchronized(sessionLock) { currentSession }?.sendIpPacket(pkt)
+                }
+            } catch (_: Throwable) {
+                // TUN fd closed during teardown.
+            }
+        }, "tx-tun-reader").apply {
+            isDaemon = true
+            start()
+        }
+
+        tunWriterThread = Thread({
+            val out = FileOutputStream(fd)
+            try {
+                while (tunRunning.get()) {
+                    val pkt = tunOutboundQueue.take()
+                    if (!tunRunning.get()) break
+                    if (pkt.isNotEmpty()) {
+                        out.write(pkt)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Shutdown.
+            } catch (_: Throwable) {
+                // TUN fd closed during teardown.
+            }
+        }, "tx-tun-writer").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopTunPumpsLocked() {
+        tunRunning.set(false)
+        tunOutboundQueue.clear()
+        runCatching { tunPfd?.close() }
+        tunPfd = null
+        tunReaderThread?.interrupt()
+        tunWriterThread?.interrupt()
+        tunReaderThread = null
+        tunWriterThread = null
+    }
+
+    private fun closeActiveSession() {
+        val sess: SessionEngine?
+        val fwd: ForwardProxyEngine?
+        synchronized(sessionLock) {
+            sess = currentSession
+            fwd = currentForwardEngine
+            currentSession = null
+            currentForwardEngine = null
+        }
+        fwd?.closeAll()
+        sess?.close()
+    }
+
+    private fun currentPhysicalNetwork(): Network? {
+        physicalNetwork.get()?.let { return it }
+        refreshKnownPhysicalNetworks()
+        return physicalNetwork.get()
+    }
+
+    private fun refreshKnownPhysicalNetworks() {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val knownNetworks = connectivityManager.allNetworks
+            for (net in knownNetworks) {
+                val caps = connectivityManager.getNetworkCapabilities(net)
+                if (caps != null && isEligiblePhysicalNetwork(caps)) {
+                    physicalNetworks[net] = caps
+                }
+            }
+            val current = connectivityManager.activeNetwork
+            val caps = current?.let { connectivityManager.getNetworkCapabilities(it) }
+            if (current != null && caps != null && isEligiblePhysicalNetwork(caps)) {
+                physicalNetworks[current] = caps
+            }
+            reselectPhysicalNetwork()
+        }
+    }
+
+    private fun registerPhysicalNetworkRequest() {
+        if (!networkCallbackRegistered.compareAndSet(false, true)) return
+        refreshKnownPhysicalNetworks()
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            connectivityManager.registerNetworkCallback(request, physicalNetworkCallback)
+        }.onFailure {
+            networkCallbackRegistered.set(false)
+        }
+    }
+
+    private fun unregisterPhysicalNetworkRequest() {
+        if (!networkCallbackRegistered.compareAndSet(true, false)) return
+        runCatching {
+            connectivityManager.unregisterNetworkCallback(physicalNetworkCallback)
+        }
+        physicalNetworks.clear()
+        physicalNetwork.set(null)
+        physicalNetworkType.set("")
+    }
+
+    private fun reselectPhysicalNetwork() {
+        val activeNet = runCatching { connectivityManager.activeNetwork }.getOrNull()
+        val cellularOnly = wirelessEnabled.get() || _stateFlow.value.transport == "wifi"
+        val candidates = physicalNetworks.entries.map { (net, caps) ->
+            toPhysicalNetworkCandidate(net, caps)
+        }
+        val best = selectBestPhysicalNetwork(candidates, activeNetworkKey = activeNet, cellularOnly = cellularOnly)
+        if (best == null) {
+            physicalNetwork.set(null)
+            physicalNetworkType.set("")
+            updateState {
+                it.copy(
+                    physicalNetworkAvailable = false,
+                    physicalNetworkType = "",
+                )
+            }
+            if (_stateFlow.value.vpnActive) {
+                runCatching { setUnderlyingNetworks(null) }
+            }
+            return
+        }
+
+        val previous = physicalNetwork.getAndSet(best.key)
+        physicalNetworkType.set(best.transportType)
+        updateState {
+            it.copy(
+                physicalNetworkAvailable = true,
+                physicalNetworkType = best.transportType,
+            )
+        }
+        if (previous != null && previous != best.key) {
+            synchronized(sessionLock) { currentForwardEngine }?.resetOnNetworkChange()
+        }
+        if (_stateFlow.value.vpnActive && previous != best.key) {
+            runCatching { setUnderlyingNetworks(arrayOf(best.key)) }
+        }
+    }
+
+    private fun startStatsTicker() {
+        val exec = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "tx-stats-ticker").apply { isDaemon = true }
+        }
+        statsScheduler = exec
+        lastStatsTimeMs = System.currentTimeMillis()
+        exec.scheduleWithFixedDelay({
+            publishStatsSnapshot()
+        }, 1_000L, 1_000L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun stopStatsTicker() {
+        statsScheduler?.shutdownNow()
+        statsScheduler = null
+    }
+
+    private fun publishStatsSnapshot() {
+        if (wirelessEnabled.get()) {
+            refreshWirelessState()
+        }
+        val sess = synchronized(sessionLock) { currentSession } ?: return
+        val snap = sess.stats()
+        val nowMs = System.currentTimeMillis()
+        val dtSec = ((nowMs - lastStatsTimeMs).coerceAtLeast(1L)) / 1000.0
+        val rxDelta = (snap.rxBytes - lastRxBytes).coerceAtLeast(0L)
+        val txDelta = (snap.txBytes - lastTxBytes).coerceAtLeast(0L)
+        lastStatsTimeMs = nowMs
+        lastRxBytes = snap.rxBytes
+        lastTxBytes = snap.txBytes
+
+        val rxMbps = (rxDelta * 8.0) / (dtSec * 1_000_000.0)
+        val txMbps = (txDelta * 8.0) / (dtSec * 1_000_000.0)
+
+        updateState {
+            it.copy(
+                connected = snap.connected,
+                rxBytes = snap.rxBytes,
+                txBytes = snap.txBytes,
+                rxMbps = rxMbps,
+                txMbps = txMbps,
+                rttMs = snap.rttMs,
+            )
+        }
+
+        if (snap.connected) {
+            sess.sendStats(
+                TxProto.StatsPayload(
+                    batteryPct = readBatteryPct(),
+                    thermalState = readThermalState(),
+                    networkType = physicalNetworkType.get(),
+                    rxBytes = snap.rxBytes,
+                    txBytes = snap.txBytes,
+                ),
+            )
+            if (nowMs - lastNotifRefreshMs >= 3_000L) {
+                lastNotifRefreshMs = nowMs
+                refreshForegroundNotification()
+            }
+        }
+    }
+
+    private fun readBatteryPct(): Int {
+        return runCatching {
+            val bm = getSystemService(BatteryManager::class.java)
+            val prop = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            if (prop in 0..100) {
+                prop
+            } else {
+                val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                if (level >= 0 && scale > 0) (level * 100) / scale else 0
+            }
+        }.getOrDefault(0)
+    }
+
+    private fun readThermalState(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return ""
+        return runCatching {
+            when (getSystemService(PowerManager::class.java)?.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE -> "none"
+                PowerManager.THERMAL_STATUS_LIGHT -> "light"
+                PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+                PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+                PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+                PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+                PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+                else -> ""
+            }
+        }.getOrDefault("")
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+    }
+
+    private fun createNotificationChannels() {
+        val bridgeChannel = NotificationChannel(
+            CHANNEL_ID,
+            "TetherX Bridge",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Active USB tethering and reverse-tethering status"
+        }
+        val consentChannel = NotificationChannel(
+            CONSENT_CHANNEL_ID,
+            "TetherX VPN Approval",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Prompts when Android VPN approval is required for Reverse Tether or LAN"
+        }
+        notificationManager.createNotificationChannel(bridgeChannel)
+        notificationManager.createNotificationChannel(consentChannel)
+    }
+
+    private fun startForegroundWithNotification(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun refreshForegroundNotification() {
+        val state = _stateFlow.value
+        if (!state.running) return
+        runCatching {
+            notificationManager.notify(NOTIFICATION_ID, buildStatusNotification(state))
+        }
+    }
+
+    private fun buildStatusNotification(state: ServiceState): Notification {
+        val openAppIntent = Intent().setClassName(this, MAIN_ACTIVITY_CLASS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val stopIntent = Intent(this, TetherXService::class.java).setAction(ACTION_STOP)
+        val stopPending = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val transportBadge = when (state.transport.lowercase()) {
+            "adb" -> "ADB"
+            "aoa" -> "AOA"
+            else -> "Waiting"
+        }
+        val title = when {
+            state.vpnConsentRequired -> "TetherX ($transportBadge) — VPN approval needed"
+            state.connected -> "TetherX Connected ($transportBadge • ${state.mode})"
+            else -> "TetherX Listening (ADB)"
+        }
+        val text = if (state.connected) {
+            "Rx %.2f Mbps • Tx %.2f Mbps • RTT %.1f ms".format(state.rxMbps, state.txMbps, state.rttMs)
+        } else {
+            "Ready on localabstract:tetherx"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopPending)
+            .build()
+    }
+
+    private fun postVpnConsentNotification() {
+        val consentIntent = Intent().setClassName(this, MAIN_ACTIVITY_CLASS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_REQUEST_VPN_CONSENT, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            2,
+            consentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CONSENT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Approve TetherX VPN")
+            .setContentText("Tap to grant VPN permission for Reverse Tether & Virtual LAN (Forward proxy stays active).")
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pendingIntent)
+            .build()
+        runCatching {
+            notificationManager.notify(CONSENT_NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun cancelConsentNotification() {
+        runCatching {
+            notificationManager.cancel(CONSENT_NOTIFICATION_ID)
+        }
+    }
+
+    private inline fun updateState(transform: (ServiceState) -> ServiceState) {
+        while (true) {
+            val cur = _stateFlow.value
+            val next = transform(cur)
+            if (_stateFlow.compareAndSet(cur, next)) return
+        }
+    }
+}

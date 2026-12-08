@@ -1,0 +1,1 @@
+# TetherX release ProGuard rules

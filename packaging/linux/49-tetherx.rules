@@ -1,0 +1,8 @@
+// Allow the tetherx service user and plugdev members to configure DNS via systemd-resolved and NetworkManager.
+polkit.addRule(function(action, subject) {
+    if ((subject.user === "tetherx" || subject.isInGroup("plugdev")) &&
+        (action.id.indexOf("org.freedesktop.resolve1.") === 0 ||
+         action.id.indexOf("org.freedesktop.NetworkManager.") === 0)) {
+        return polkit.Result.YES;
+    }
+});
