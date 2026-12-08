@@ -28,6 +28,7 @@ import (
 
 	"github.com/tetherx/tetherx/internal/config"
 	"github.com/tetherx/tetherx/internal/dns"
+	"github.com/tetherx/tetherx/internal/license"
 	"github.com/tetherx/tetherx/internal/netstack"
 	"github.com/tetherx/tetherx/internal/session"
 	"github.com/tetherx/tetherx/internal/transport"
@@ -174,6 +175,7 @@ type TelemetryFrame struct {
 	Flows        []netstack.FlowInfo `json:"flows"`
 	DNSLogs      []dns.QueryStat     `json:"dns_logs"`
 	Events       []LogEntry          `json:"events,omitempty"`
+	License      license.Status      `json:"license"`
 	Config       config.Config       `json:"config"`
 }
 
@@ -202,9 +204,12 @@ type Options struct {
 	SelfTest          func(ctx context.Context) (SelfTestResult, error)
 	SetupTUN          func(ctx context.Context) (SetupTUNResult, error)
 	OnModeChange      func(serial, mode string) error
-	PairWireless      func(ctx context.Context, req WirelessPairRequest) (WirelessPeerSummary, error)
-	ListWirelessPeers func() []WirelessPeerSummary
+	PairWireless       func(ctx context.Context, req WirelessPairRequest) (WirelessPeerSummary, error)
+	ListWirelessPeers  func() []WirelessPeerSummary
 	RemoveWirelessPeer func(deviceID string) error
+	LicenseStatus      func() license.Status
+	ActivateLicense    func(key string) (license.Status, error)
+	DeactivateLicense  func() error
 }
 
 // Server exposes the TetherX HTTP/WebSocket Web UI and Unix domain socket RPC/HTTP API.
@@ -468,6 +473,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/tunnel", s.handleTunnel)
 	mux.HandleFunc("/api/wireless/pair", s.handleWirelessPair)
 	mux.HandleFunc("/api/wireless/peers", s.handleWirelessPeers)
+	mux.HandleFunc("/api/license", s.handleLicense)
 	mux.HandleFunc("/ws", s.handleWS)
 	return mux
 }
@@ -663,6 +669,69 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, s.currentConfig())
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleLicense(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		st := license.Status{
+			Tier:        "free",
+			Active:      false,
+			Source:      "none",
+			CheckoutURL: license.DefaultCheckoutURL,
+		}
+		if s.opts.LicenseStatus != nil {
+			st = s.opts.LicenseStatus()
+		}
+		writeJSON(w, http.StatusOK, st)
+	case http.MethodPost:
+		if !allowLocalMutationOrigin(r) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		if s.opts.ActivateLicense == nil {
+			writeJSONError(w, http.StatusNotImplemented, "license activation unavailable")
+			return
+		}
+		var req struct {
+			Key string `json:"key"`
+		}
+		if err := decodeJSONBody(r.Body, &req); err != nil || strings.TrimSpace(req.Key) == "" {
+			writeJSONError(w, http.StatusBadRequest, "license key is required")
+			return
+		}
+		st, err := s.opts.ActivateLicense(req.Key)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.NotifyChange()
+		writeJSON(w, http.StatusOK, st)
+	case http.MethodDelete:
+		if !allowLocalMutationOrigin(r) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		if s.opts.DeactivateLicense != nil {
+			if err := s.opts.DeactivateLicense(); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		s.NotifyChange()
+		st := license.Status{
+			Tier:        "free",
+			Active:      false,
+			Source:      "none",
+			CheckoutURL: license.DefaultCheckoutURL,
+		}
+		if s.opts.LicenseStatus != nil {
+			st = s.opts.LicenseStatus()
+		}
+		writeJSON(w, http.StatusOK, st)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -1195,6 +1264,15 @@ func (s *Server) buildTelemetry(ctx context.Context) TelemetryFrame {
 	if s.opts.SystemProxyStatus != nil {
 		sysProxy = s.opts.SystemProxyStatus()
 	}
+	licStatus := license.Status{
+		Tier:        "free",
+		Active:      false,
+		Source:      "none",
+		CheckoutURL: license.DefaultCheckoutURL,
+	}
+	if s.opts.LicenseStatus != nil {
+		licStatus = s.opts.LicenseStatus()
+	}
 
 	return TelemetryFrame{
 		Timestamp:    now,
@@ -1218,6 +1296,7 @@ func (s *Server) buildTelemetry(ctx context.Context) TelemetryFrame {
 		Flows:    flows,
 		DNSLogs:  dnsLogs,
 		Events:   events,
+		License:  licStatus,
 		Config:   cfg,
 	}
 }

@@ -953,7 +953,7 @@ private fun HeroStatusCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Hotspot Bypass: TTL 64 • Non-DUN • UA Mask • Encrypted DNS",
+                            text = "Direct Phone Tunnel: TTL 64 • Cellular Direct • Encrypted DNS",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1280,9 +1280,9 @@ private fun WirelessModeCard(
                         )
                         Text(
                             text = if (serviceState.wirelessEnabled) {
-                                "Cellular-Only Bypass Locked (Uses Normal Phone Data)"
+                                "Cellular Direct Lock (Encrypted Tunnel)"
                             } else {
-                                "Use Mobile Hotspot or Wi-Fi (No USB Cable)"
+                                "Use Wi-Fi or Hotspot (No USB Cable)"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

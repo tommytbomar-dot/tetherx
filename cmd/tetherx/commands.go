@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ import (
 	"github.com/tetherx/tetherx/internal/control"
 	"github.com/tetherx/tetherx/internal/desktopproxy"
 	"github.com/tetherx/tetherx/internal/dns"
+	"github.com/tetherx/tetherx/internal/license"
 	"github.com/tetherx/tetherx/internal/netmgr"
 	"github.com/tetherx/tetherx/internal/netstack"
 	"github.com/tetherx/tetherx/internal/proto"
@@ -195,6 +197,9 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		PairWireless:       d.pairWireless,
 		ListWirelessPeers:  d.listWirelessPeers,
 		RemoveWirelessPeer: d.removeWirelessPeer,
+		LicenseStatus:      d.licenseStatus,
+		ActivateLicense:    d.activateLicense,
+		DeactivateLicense:  d.deactivateLicense,
 	})
 	mgr.SetOnChange(func() {
 		dnsSrv.CloseIdleConnections()
@@ -279,6 +284,7 @@ type daemonRuntime struct {
 	wakeCooldown     time.Duration
 	runCtx           context.Context
 	wirelessStore    *wireless.Store
+	licenseStore     *license.Store
 	wirelessGen      uint64
 
 	aoaSupportedFn func() bool
@@ -298,6 +304,7 @@ func newDaemonRuntime(cfg config.Config, paths config.Paths, mgr *session.Manage
 			wStore = st
 		}
 	}
+	licStore := license.NewStore(paths.LicenseFile, nil)
 	return &daemonRuntime{
 		paths:            paths,
 		mgr:              mgr,
@@ -314,6 +321,7 @@ func newDaemonRuntime(cfg config.Config, paths config.Paths, mgr *session.Manage
 		aoaObserved:      make(map[string]aoa.USBDeviceInfo),
 		wirelessObserved: make(map[string]wireless.Peer),
 		wirelessStore:    wStore,
+		licenseStore:     licStore,
 		promptedAOA:      make(map[string]bool),
 		suppressed:       make(map[string]bool),
 		desiredMode:      make(map[string]string),
@@ -934,6 +942,9 @@ func (d *daemonRuntime) handleWirelessSnapshot(ctx context.Context, present map[
 }
 
 func (d *daemonRuntime) pairWireless(ctx context.Context, req control.WirelessPairRequest) (control.WirelessPeerSummary, error) {
+	if !d.isProUnlocked() {
+		return control.WirelessPeerSummary{}, fmt.Errorf("Wireless Mode requires TetherX Pro ($9.99 lifetime) — activate in the dashboard, run 'tetherx activate <key>', or visit %s", license.DefaultCheckoutURL)
+	}
 	if d.wirelessStore == nil {
 		return control.WirelessPeerSummary{}, errors.New("wireless store unavailable")
 	}
@@ -1034,6 +1045,39 @@ func (d *daemonRuntime) removeWirelessPeer(deviceID string) error {
 	d.observed = d.mergeObservedLocked(d.getConfig())
 	d.devMu.Unlock()
 	return nil
+}
+
+func (d *daemonRuntime) isProUnlocked() bool {
+	if d.licenseStore == nil {
+		return true
+	}
+	return d.licenseStore.IsPro()
+}
+
+func (d *daemonRuntime) licenseStatus() license.Status {
+	if d.licenseStore == nil {
+		return license.NewUnlockedForTest().Status()
+	}
+	return d.licenseStore.Status()
+}
+
+func (d *daemonRuntime) activateLicense(key string) (license.Status, error) {
+	if d.licenseStore == nil {
+		return license.Status{}, errors.New("license store unavailable")
+	}
+	st, err := d.licenseStore.Activate(key)
+	if err != nil {
+		return license.Status{}, err
+	}
+	d.logf("info", "TetherX Pro activated (order=%s)", valueOrDash(st.OrderID))
+	return st, nil
+}
+
+func (d *daemonRuntime) deactivateLicense() error {
+	if d.licenseStore == nil {
+		return nil
+	}
+	return d.licenseStore.Deactivate()
 }
 
 func (d *daemonRuntime) applySnapshotActions(ctx context.Context, disconnected []*session.Session, candidates []connectCandidate, optInPrompts []string, ctrlSrv *control.Server) {
@@ -1145,6 +1189,13 @@ func (d *daemonRuntime) reconcileLocked(cfg config.Config) ([]connectCandidate, 
 	slices.Sort(serials)
 
 	usbActive := d.hasActiveUSBSessionLocked()
+	proUnlocked := d.isProUnlocked()
+	activeCount := 0
+	for _, s := range d.mgr.All() {
+		if s != nil && !s.IsClosed() {
+			activeCount++
+		}
+	}
 	var candidates []connectCandidate
 	var optInPrompts []string
 	var toClose []*session.Session
@@ -1154,6 +1205,7 @@ func (d *daemonRuntime) reconcileLocked(cfg config.Config) ([]connectCandidate, 
 		}
 		probed := d.probedDeviceLocked(serial)
 		action := transport.SelectAction(cfg, probed)
+		alreadyActive := false
 		if s := d.mgr.BySerial(serial); s != nil && !s.IsClosed() {
 			// Seamless USB upgrade: if currently connected over Wi-Fi and USB ADB becomes ready,
 			// close the wireless link cleanly outside devMu so USB takes over without manual action.
@@ -1162,6 +1214,10 @@ func (d *daemonRuntime) reconcileLocked(cfg config.Config) ([]connectCandidate, 
 			} else {
 				continue
 			}
+			alreadyActive = true
+		}
+		if !proUnlocked && !alreadyActive && activeCount+len(candidates) >= 1 {
+			continue
 		}
 		switch action {
 		case transport.ActionUseADB:
@@ -1175,6 +1231,9 @@ func (d *daemonRuntime) reconcileLocked(cfg config.Config) ([]connectCandidate, 
 				candidates = append(candidates, connectCandidate{serial: serial, transport: "aoa"})
 			}
 		case transport.ActionUseWireless:
+			if !proUnlocked {
+				continue
+			}
 			if usbActive && strings.EqualFold(cfg.Transport.Preferred, "auto") {
 				continue
 			}
@@ -1738,6 +1797,92 @@ func cmdPair(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	return nil
 }
 
+func cmdActivate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("activate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	system := fs.Bool("system", false, "Target system daemon license store")
+	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cfgFlag := fs.String("config", "", "Override config directory (stores license.key)")
+	pos, err := parseFlexibleFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(pos) == 0 || strings.TrimSpace(pos[0]) == "" {
+		return errors.New("usage: tetherx activate <TXPRO-1...>")
+	}
+	key := strings.TrimSpace(pos[0])
+
+	sockPath := resolveSocketPath(*system, *sockFlag)
+	client := newUnixHTTPClient(sockPath)
+	var st license.Status
+	if err := doUnixJSON(ctx, client, http.MethodPost, "/api/license", map[string]string{"key": key}, &st); err == nil {
+		fmt.Fprintf(stdout, "TetherX Pro activated (order=%s, email=%s)\n", valueOrDash(st.OrderID), valueOrDash(st.Email))
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) && !strings.Contains(err.Error(), "no such file") && !strings.Contains(err.Error(), "connection refused") {
+		return err
+	}
+
+	paths := config.RuntimePaths(*system)
+	if *cfgFlag != "" {
+		paths.LicenseFile = filepath.Join(*cfgFlag, "license.key")
+	}
+	st, err = license.NewStore(paths.LicenseFile, nil).Activate(key)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "TetherX Pro activated offline at %s (order=%s, email=%s)\n", paths.LicenseFile, valueOrDash(st.OrderID), valueOrDash(st.Email))
+	return nil
+}
+
+func cmdLicense(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("license", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	system := fs.Bool("system", false, "Target system daemon license store")
+	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	deactivate := fs.Bool("deactivate", false, "Remove local license key and revert to Free tier")
+	asJSON := fs.Bool("json", false, "Print raw JSON license status")
+	if _, err := parseFlexibleFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	sockPath := resolveSocketPath(*system, *sockFlag)
+	client := newUnixHTTPClient(sockPath)
+	var st license.Status
+	if *deactivate {
+		if err := doUnixJSON(ctx, client, http.MethodDelete, "/api/license", nil, &st); err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "connection refused") {
+				_ = license.NewStore(config.RuntimePaths(*system).LicenseFile, nil).Deactivate()
+				fmt.Fprintln(stdout, "TetherX license removed (reverted to Free tier).")
+				return nil
+			}
+			return err
+		}
+		fmt.Fprintln(stdout, "TetherX license removed (reverted to Free tier).")
+		return nil
+	}
+
+	if err := doUnixJSON(ctx, client, http.MethodGet, "/api/license", nil, &st); err != nil {
+		st = license.NewStore(config.RuntimePaths(*system).LicenseFile, nil).Status()
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(st)
+	}
+	if st.Active {
+		fmt.Fprintf(stdout, "Edition: Pro (active, source=%s, order=%s, email=%s)\n", st.Source, valueOrDash(st.OrderID), valueOrDash(st.Email))
+	} else {
+		fmt.Fprintf(stdout, "Edition: Free — upgrade to Pro ($9.99 lifetime) at %s\n", st.CheckoutURL)
+	}
+	return nil
+}
+
 func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -2119,7 +2264,9 @@ func runDoctorChecks(_ context.Context, paths config.Paths, recover bool) contro
 	}
 
 	// 3. Control Unix socket check
-	if _, err := os.Stat(paths.SocketFile); err == nil {
+	if paths.SocketFile == "" {
+		checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "ok", Detail: "uses local HTTP control API (127.0.0.1:17420)"})
+	} else if _, err := os.Stat(paths.SocketFile); err == nil {
 		conn, dialErr := net.DialTimeout("unix", paths.SocketFile, 150*time.Millisecond)
 		if dialErr == nil {
 			_ = conn.Close()
@@ -2138,8 +2285,10 @@ func runDoctorChecks(_ context.Context, paths config.Paths, recover bool) contro
 		checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "warn", Detail: "daemon not running"})
 	}
 
-	// 4. /dev/net/tun availability
-	if _, err := os.Stat("/dev/net/tun"); err == nil {
+	// 4. TUN interface / native proxy check
+	if runtime.GOOS != "linux" {
+		checks = append(checks, control.DoctorCheck{Name: "tun", Status: "ok", Detail: fmt.Sprintf("%s uses native Desktop Auto-Proxy + SOCKS5/HTTP", runtime.GOOS)})
+	} else if _, err := os.Stat("/dev/net/tun"); err == nil {
 		if hasCapNetAdmin() {
 			checks = append(checks, control.DoctorCheck{Name: "tun", Status: "ok", Detail: "/dev/net/tun ready (CAP_NET_ADMIN available)"})
 		} else {
@@ -2623,6 +2772,17 @@ func resolveSocketPath(system bool, override string) string {
 }
 
 func newUnixHTTPClient(sockPath string) *http.Client {
+	if strings.TrimSpace(sockPath) == "" {
+		return &http.Client{
+			Timeout: 15 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "tcp", "127.0.0.1:17420")
+				},
+			},
+		}
+	}
 	return &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: &http.Transport{
@@ -3526,37 +3686,4 @@ func runOpen(ctx context.Context, opts openOptions, stdout io.Writer) error {
 		return opts.LaunchURL(ctx, targetURL)
 	}
 	return launchStandaloneBrowser(targetURL)
-}
-
-func startDetachedProcess(bin string, args ...string) error {
-	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-	if err != nil {
-		return err
-	}
-	defer devNull.Close()
-
-	cmd := exec.Command(bin, args...)
-	cmd.Stdin = devNull
-	cmd.Stdout = devNull
-	cmd.Stderr = devNull
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
-}
-
-func launchStandaloneBrowser(targetURL string) error {
-	for _, bin := range []string{"google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"} {
-		if path, err := exec.LookPath(bin); err == nil {
-			return startDetachedProcess(path, "--app="+targetURL, "--class=TetherX")
-		}
-	}
-	if path, err := exec.LookPath("firefox"); err == nil {
-		return startDetachedProcess(path, "--new-window", targetURL)
-	}
-	if path, err := exec.LookPath("xdg-open"); err == nil {
-		return startDetachedProcess(path, targetURL)
-	}
-	return fmt.Errorf("no supported browser or xdg-open found; open %s manually", targetURL)
 }

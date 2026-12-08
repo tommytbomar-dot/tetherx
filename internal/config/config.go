@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/BurntSushi/toml"
 )
@@ -73,6 +74,7 @@ type Paths struct {
 	LeasesFile     string
 	NetStateFile   string
 	ProxyStateFile string
+	LicenseFile    string
 }
 
 // Default returns a Config populated with safe, MTP-preserving TetherX defaults.
@@ -114,32 +116,57 @@ func Default() Config {
 
 // RuntimePaths returns the canonical system-wide or per-user TetherX directories and files.
 func RuntimePaths(system bool) Paths {
-	var configDir, runtimeDir, stateDir string
-	if system {
-		configDir = "/etc/tetherx"
-		runtimeDir = "/run/tetherx"
-		stateDir = "/var/lib/tetherx"
-	} else {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			home = os.Getenv("HOME")
+	var configDir, runtimeDir, stateDir, socketFile string
+	switch runtime.GOOS {
+	case "windows":
+		cfgRoot, err := os.UserConfigDir()
+		if err != nil || cfgRoot == "" {
+			cfgRoot = os.TempDir()
 		}
-		if home == "" {
-			home = "."
+		base := filepath.Join(cfgRoot, "TetherX")
+		configDir = base
+		stateDir = filepath.Join(base, "state")
+		runtimeDir = filepath.Join(base, "run")
+		socketFile = ""
+	case "darwin":
+		cfgRoot, err := os.UserConfigDir()
+		if err != nil || cfgRoot == "" {
+			cfgRoot = os.TempDir()
 		}
-		configDir = filepath.Join(home, ".config", "tetherx")
-		runtimeDir = fmt.Sprintf("/run/user/%d", os.Getuid())
-		stateDir = filepath.Join(home, ".local", "state", "tetherx")
+		base := filepath.Join(cfgRoot, "TetherX")
+		configDir = base
+		stateDir = filepath.Join(base, "state")
+		runtimeDir = filepath.Join(os.TempDir(), fmt.Sprintf("tetherx-%d", os.Getuid()))
+		socketFile = filepath.Join(runtimeDir, "tetherx.sock")
+	default:
+		if system {
+			configDir = "/etc/tetherx"
+			runtimeDir = "/run/tetherx"
+			stateDir = "/var/lib/tetherx"
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil || home == "" {
+				home = os.Getenv("HOME")
+			}
+			if home == "" {
+				home = "."
+			}
+			configDir = filepath.Join(home, ".config", "tetherx")
+			runtimeDir = fmt.Sprintf("/run/user/%d", os.Getuid())
+			stateDir = filepath.Join(home, ".local", "state", "tetherx")
+		}
+		socketFile = filepath.Join(runtimeDir, "tetherx.sock")
 	}
 	return Paths{
 		ConfigDir:      configDir,
 		RuntimeDir:     runtimeDir,
 		StateDir:       stateDir,
 		ConfigFile:     filepath.Join(configDir, "config.toml"),
-		SocketFile:     filepath.Join(runtimeDir, "tetherx.sock"),
+		SocketFile:     socketFile,
 		LeasesFile:     filepath.Join(stateDir, "leases.json"),
 		NetStateFile:   filepath.Join(runtimeDir, "netstate.json"),
 		ProxyStateFile: filepath.Join(runtimeDir, "proxystate.json"),
+		LicenseFile:    filepath.Join(configDir, "license.key"),
 	}
 }
 

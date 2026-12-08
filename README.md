@@ -1,137 +1,118 @@
 # TetherX
 
-**TetherX** is an open-source, clean-room, zero-paywall USB tethering and reverse-tethering bridge for Linux and Android. Share your phone's cellular/Wi-Fi internet with Linux (**Forward Tether**), share your Linux workstation's Ethernet/VPN internet with your Android phone (**Reverse Tether**), and reach local services across a persistent virtual LAN—all **without root on Android**, **without `setuid root` or Electron bloat on Linux**, and **without consuming carrier mobile hotspot quota**.
+**TetherX** is a fast, lightweight, open-core **Windows, macOS, Linux, and Android** tethering and reverse-tethering bridge. Share your Android phone's cellular or Wi-Fi connection with your computer (**Forward Tether**), share your workstation's Ethernet or VPN with your phone (**Reverse Tether**), and reach devices over a persistent Virtual LAN — all **without Android root**, **without Electron bloat**, and **with zero telemetry**.
+
+🌐 **Website & Downloads:** [tommytbomar-dot.github.io/tetherx](https://tommytbomar-dot.github.io/tetherx/) &bull; 📦 **Releases:** [GitHub Releases](https://github.com/tommytbomar-dot/tetherx/releases/latest)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
 
+## Free vs. TetherX Pro ($9.99 Lifetime)
+
+| Feature | TetherX Free (Open Core) | TetherX Pro (**$9.99 one-time**) |
+| :--- | :--- | :--- |
+| **Unlimited USB Tethering** (ADB & USB AOA) | Included forever | Included forever |
+| **Encrypted Phone-Routed DNS** (DoH / DoT + port-53 capture) | Included | Included |
+| **Desktop Auto-Proxy** (Windows, macOS, GNOME/KDE) & Linux `tetherx0` TUN | Included | Included |
+| **Forward, Reverse & Virtual LAN** (`10.214.0.0/24`) + Split Tunneling | Included | Included |
+| **No-USB Wireless Mode** (TLS 1.3 Wi-Fi / Hotspot bridge + 6-digit pairing) | — | **Unlocked** |
+| **Multi-Device Failover** (Simultaneous USB + Wireless uplinks) | — | **Unlocked** |
+| **100% Offline Ed25519 License Key** (No subscriptions, no phone-home) | — | **Unlocked** |
+
+Unlock Pro at [tommytbomar-dot.github.io/tetherx/#pricing](https://tommytbomar-dot.github.io/tetherx/#pricing) and activate offline in seconds:
+```bash
+tetherx activate "TXPRO-1.<payload>.<signature>"
+```
+*(Or paste your key into the Web Dashboard at `http://127.0.0.1:17420`.)*
+
+---
+
 ## Why TetherX?
 
-| Capability | TetherX | Proprietary Alternatives (e.g. Tetrd) |
+| Capability | TetherX | Proprietary Alternatives |
 | :--- | :--- | :--- |
-| **Paywall / Licensing / Telemetry** | **100% Free & MIT Open Source** (zero auth, billing, NTP checks, or device caps) | 3-day trial, paid Pro tiers, device limits |
-| **Desktop Footprint** | Single **~15–25 MB** native Go binary (`tetherx`) + standalone app window (`tetherx open`) | ~420 MB Electron/Chromium runtime |
-| **Zero-`sudo` Desktop Routing** | **1-step `tetherx install-desktop`**: crash-safe **GNOME (`gsettings`) & KDE Plasma (`kioslaverc`)** auto-proxy routes Chrome/Firefox/apps automatically when plugged in | Requires manual proxy config or `setuid root` |
-| **Privilege Model** | **Zero `setuid root`**; unprivileged Forward/Reverse/Desktop Proxy; optional 1-click `pkexec` / `setup-linux` `CAP_NET_ADMIN` `systemd` unit for full TUN (`tetherx0`) | `setuid root` core binary + `unconfined` AppArmor profile |
-| **Hotspot Data Bypass** | **Native Android `Socket` + `DatagramSocket`** (`TTL=64`), non-DUN cellular `Network`, **phone-routed IP-literal DoH/DoT**, and **`User-Agent` + `Sec-CH-UA*` stealth** | Varies; often requires separate DNS workaround |
-| **Transports** | **Triple Transport**: Pure-Go **ADB** (MTP-safe + auto-wake), **`libusb-1.0` AOA**, & **No-USB Wireless Mode** (Wi-Fi Direct + SPKI-pinned TLS 1.3 + automatic USB ↔ Wi-Fi failover) | AOA-only (disables MTP by default) |
-| **Per-App Split Tunneling** | **Built-in** (`All`, `Exclude Selected`, `Include Selected`) | Unavailable |
-| **Crash Recovery** | Atomic `netstate.json` & `proxystate.json` snapshots + `tetherx doctor --recover` | Manual cleanup on crash |
+| **Licensing & Telemetry** | **Open Core MIT + $9.99 lifetime Pro**, 100% offline Ed25519 verification, zero telemetry | Subscriptions, mandatory accounts, device telemetry |
+| **Desktop Footprint** | Single **~13 MB** native Go binary (`tetherx`) + local Web Dashboard (`127.0.0.1:17420`) | ~420 MB Electron/Chromium runtime |
+| **Cross-Platform Desktop Auto-Proxy** | **Windows** (WinINET registry), **macOS** (`networksetup`), & **Linux** (GNOME `gsettings` / KDE `kioslaverc`) with crash-safe state restore | Often manual proxy config or root daemons |
+| **Direct Phone Socket Tunnel** | **Native Android `Socket` + `DatagramSocket`** (`TTL=64`), cellular-direct non-DUN binding, **encrypted DoH/DoT DNS**, and **HTTP client normalization** | Often plaintext DNS or broken IPv6 |
+| **Transports** | Pure-Go **ADB** (MTP-safe), **`libusb-1.0` AOA** (Linux), & **Wireless TLS 1.3** (Pro) | AOA-only (breaks MTP) |
+| **Per-App Split Tunneling** | Built-in (`All`, `Exclude Selected`, `Include Selected`) | Unavailable |
+| **Crash Recovery** | Atomic `netstate.json` & `proxystate.json` snapshots + `tetherx doctor --recover` | Manual network reset after crashes |
 
 ---
 
-## How Carrier Hotspot Data Bypass Works
+## How Direct Phone Socket Tunneling Works
 
-Carrier mobile-hotspot metering typically inspects four signals: IP packet **TTL/HL** decrements (e.g., `TTL=63` vs Android's native `TTL=64`), Android's **`NET_CAPABILITY_DUN`** tethering APN/network slice, unencrypted carrier DNS leaks, and plain-HTTP **`User-Agent`** headers (`Linux x86_64`, `Roku/...`, `APT-HTTP`, etc.). TetherX bypasses all four cleanly:
-
-1. **Native Android Sockets (`TTL=64`):** All TCP/UDP connections forwarded from Linux are opened directly by `ForwardProxyEngine` inside the Android user-space process (`Socket` / `DatagramSocket`), so the Android kernel emits fresh packets with native **`TTL=64`** (identical to on-device apps).
-2. **Regular Non-DUN Physical Network:** Android requests a standard `NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_NOT_VPN` `Network` (never `NET_CAPABILITY_DUN`) and binds outbound sockets with `network.bindSocket`, keeping traffic on your regular cellular data path even during simultaneous Forward + Reverse Tether.
-3. **Encrypted-Only Phone-Routed DNS (Port-53 Capture):** TetherX defaults to encrypted IP-literal DNS (`https://1.1.1.1/dns-query`, `https://8.8.8.8/dns-query`, `tls://1.1.1.1:853`, `tls://8.8.8.8:853`) and strictly ranks encrypted DoH/DoT ahead of any plaintext UDP/TCP fallback. Both UDP and TCP port `53` traffic hitting the TUN gateway (or any public DNS IP via TUN) is intercepted locally and tunneled through the phone's `OpenTCP` stream—preventing DNS leaks from the desktop or shared LAN/Wi-Fi devices.
-4. **Transparent Plain-HTTP `User-Agent` & Client-Hints Masking:** On connect, the Android companion sends its native WebView mobile Chrome `User-Agent` (`WebSettings.getDefaultUserAgent`) in `HELLO`. Outbound plain-HTTP streams over TUN, SOCKS5, and HTTP proxy rewrite `User-Agent` and `Sec-CH-UA*` Client-Hints (`Sec-CH-UA-Platform`, `Sec-CH-UA-Mobile`, etc.) to match Android Chrome and strip proxy headers (`X-Forwarded-For`, `Via`, `Forwarded`, `X-Real-IP`, `Proxy-Connection`), while leaving TLS/SSH/binary streams untouched byte-for-byte.
-5. **Cellular-Only Lock in Wireless Mode:** When **Wireless Mode (No USB)** is enabled, Android strictly locks outbound internet sockets to cellular data (`TRANSPORT_CELLULAR`, non-DUN) so traffic never loops back over Wi-Fi Direct and stays off mobile hotspot metering.
+1. **Native Android Sockets:** TCP and UDP flows opened through Forward Tether use user-space `Socket` and `DatagramSocket` handles inside the Android app, keeping latency low without root.
+2. **Cellular Direct Lock:** Android explicitly requests a standard validated `NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_NOT_VPN` `Network` and binds outbound sockets with `network.bindSocket`, keeping connections resilient even when Reverse Tether or Wireless Mode is active.
+3. **Encrypted-Only Phone-Routed DNS:** Local port-53 UDP/TCP queries are captured at the host gateway/proxy and resolved via encrypted DoH (`https://1.1.1.1/dns-query`, `https://8.8.8.8/dns-query`) or DoT (`tls://1.1.1.1:853`) over the phone's `OpenTCP` stream.
+4. **HTTP Client Header Normalization:** Plain-HTTP streams optionally normalize `User-Agent` and strip forwarding headers (`X-Forwarded-For`, `Via`, `Forwarded`, `X-Real-IP`), while TLS/SSH/binary streams pass through untouched byte-for-byte.
 
 ---
 
-## Architecture Overview
+## Platform Quickstart
 
-```text
-Linux Host (tetherx Go binary)                    Android Companion (dev.tetherx.app)
-+-------------------------------+                 +-----------------------------------+
-| Desktop App (tetherx open)    |                 | Material 3 Compose UI             |
-| GNOME Auto-Proxy (gsettings)  |                 | TetherXService (VpnService)       |
-| Optional tetherx0 TUN | SOCKS5|                 |   - Reverse Tether + Split Tunnel |
-| gVisor dual-stack netstack    |                 | ForwardProxyEngine                |
-| miekg/dns -> Phone Mux (DoH)  |                 |   - Bound to NOT_VPN Network      |
-| TX v1 Multiplexer (256KiB win)|=== ADB / AOA ===|   - Native Sockets (TTL=64)       |
-+-------------------------------+    USB Cable    +-----------------------------------+
+### 1. Android Companion (`tetherx-v1.1.0-android.apk`)
+Install the APK from [Releases](https://github.com/tommytbomar-dot/tetherx/releases/latest), open **TetherX**, and tap **Start Sharing**. Keep USB Debugging enabled in Developer Options for USB mode.
+
+### 2. Windows (`tetherx-windows-amd64.exe`)
+Download `tetherx-windows-amd64.exe`, plug in your phone with ADB available in `PATH` (or in the same folder), and run:
+```powershell
+tetherx-windows-amd64.exe open
+```
+Enable **Auto-Proxy** in the Web Dashboard (`http://127.0.0.1:17420`) to route Windows browsers and apps through `127.0.0.1:8080` / `127.0.0.1:1080` automatically.
+
+### 3. macOS (`tetherx-macos-arm64` / `tetherx-macos-amd64`)
+```bash
+chmod +x tetherx-macos-arm64
+./tetherx-macos-arm64 open
+```
+Ensure `adb` is installed (`brew install android-platform-tools`). Auto-Proxy configures your active macOS Wi-Fi/Ethernet proxy via `networksetup` and cleanly restores it on disconnect.
+
+### 4. Linux (`tetherx_1.1.0_amd64.deb` or `tetherx-linux-amd64`)
+```bash
+# Install via Debian package:
+sudo dpkg -i tetherx_1.1.0_amd64.deb
+
+# Or install user desktop launcher + systemd service without sudo:
+tetherx install-desktop
+tetherx open
+```
+For full OS-wide L3 routing (`tetherx0` TUN) on Linux:
+```bash
+sudo tetherx setup-linux
+sudo systemctl enable --now tetherx
 ```
 
-- **Clean-room `TX` v1 Wire Protocol:** 12-byte big-endian framed multiplexer (`0x5458`), 2 MiB per-stream TCP flow control window, prioritized UDP/QUIC lane, gVisor CUBIC + SACK netstack, 256 KiB coalesced batching, zero-drop cellular radio handoff reset, and `2s`/`6s` USB (`3s`/`10s` Wi-Fi) keepalives.
-- **MTP-Safe `auto` Transport & Seamless USB ↔ Wireless Failover:** Under default `auto`, TetherX prefers USB ADB (MTP-safe with auto-wake) and seamlessly falls back to paired **No-USB Wireless** sessions whenever unplugged.
-- **Android Quick Settings Tile & Multi-Device Virtual LAN:** Toggle TetherX directly from Android's Quick Settings shade; active primary Forward Tether uplink fails over automatically on disconnect with deterministic IPs in `10.214.0.0/24` (`fd7e:7e40::/64`).
-
 ---
 
-## Wireless Mode (No USB)
+## Wireless Mode (No USB — TetherX Pro)
 
-Use TetherX without any USB cable — even over your phone's **Mobile Hotspot** (without using your hotspot data quota):
-
-1. Turn on **Mobile Hotspot** on your phone and toggle on **Wireless Mode (No USB)** in the **TetherX Android app** (locks outbound phone sockets strictly to normal non-DUN cellular data and starts a TLS 1.3 listener on port `17421`).
-2. Connect your Linux laptop's Wi-Fi to your phone's hotspot (or Wi-Fi LAN).
-3. Pair once by typing the **6-digit Pairing Code** shown on your phone into the **Web UI** (`Wireless Mode (No USB)` card) or running:
+1. Activate your Pro key: `tetherx activate "TXPRO-1..."` (or use the Web UI).
+2. Enable **Wireless Mode (No USB)** in the TetherX Android app and connect your computer's Wi-Fi to your phone or shared LAN.
+3. Enter the **6-digit Pairing Code** shown on your phone in the Web Dashboard or CLI:
    ```bash
    tetherx pair 482910
    ```
-   *(Advanced users can also pass a full `tetherx://pair?...` URI.)*
-4. Once paired, TetherX automatically discovers your phone's current hotspot gateway IP and seamlessly switches between USB and Wireless without dropping your setup.
 
 ---
 
 ## Building from Source
 
 ### Prerequisites
-- **Linux Desktop:** Go `1.26+`, `adb` (Android Platform Tools), optional `libusb-1.0-0-dev` for USB AOA support (`-tags aoa`).
-- **Android Companion:** JDK `17` or `21` (note: Kotlin 2.0.21 requires `JAVA_HOME` set to JDK 17/21 rather than JDK 25+), Android SDK Platform `35` & Build-Tools `35.0.0`.
-
-### 1. Build Desktop Binary (`tetherx`)
-
-**Pure-Go build (ADB transport, zero cgo):**
-```bash
-CGO_ENABLED=0 go build -o tetherx ./cmd/tetherx
-```
-
-**Full build with USB AOA (`libusb-1.0`) support:**
-```bash
-go build -tags aoa -o tetherx ./cmd/tetherx
-```
-
-### 2. Build & Install Android App (`dev.tetherx.app`)
+- **Go `1.26+`**, optional `libusb-1.0-0-dev` on Linux for AOA (`-tags aoa`), and `adb`.
+- **Android Companion:** JDK `17` or `21`, Android SDK Platform `35` & Build-Tools `35.0.0`.
 
 ```bash
-cd android
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+# Pure-Go desktop build (Windows / macOS / Linux):
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o tetherx ./cmd/tetherx
 
----
+# Linux full build with USB AOA:
+go build -trimpath -ldflags="-s -w" -tags aoa -o tetherx ./cmd/tetherx
 
-## Quickstart
-
-### 1-Step Desktop Install & Zero-`sudo` Auto-Proxy (Recommended)
-Install the desktop application launcher, icon, and user `systemd` background service (`~/.local/share/applications/tetherx.desktop` + `~/.config/systemd/user/tetherx.service`):
-
-```bash
-# Install desktop launcher, icon, and user daemon service (no sudo required)
-./tetherx install-desktop
-
-# Launch TetherX standalone window (starts daemon automatically if needed)
-./tetherx open
-```
-
-With default `mode = "forward"`:
-- Plug in your Android phone over USB (with USB Debugging enabled); TetherX auto-wakes the companion app and connects without stealing your Wi-Fi or existing connections.
-- Click **Turn On Browser & App Auto-Proxy (No Password)** in the desktop app (or set `auto_system_proxy = true`) on Linux GNOME desktops to atomically snapshot `org.gnome.system.proxy` to `proxystate.json` and route browsers/apps through `127.0.0.1:8080` (HTTP/HTTPS CONNECT) and `127.0.0.1:1080` (SOCKS5) automatically—restoring your exact previous proxy settings on toggle-off, unplug, `tetherx down`, exit, or crash recovery.
-- Explicit proxy endpoints (`127.0.0.1:1080` SOCKS5, `127.0.0.1:8080` HTTP CONNECT) remain active for any CLI/app (`curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me`).
-
-### Optional System-Wide TUN (`tetherx0`) for CLI, Games & Non-Proxy Apps
-To route **all** Linux OS traffic (including raw TCP/UDP CLI tools, games, and containers) through `tetherx0`, either click **Install System TUN** in the TetherX Web UI (`pkexec` prompt) or run:
-
-```bash
-# Preview exact files & actions first:
-./tetherx setup-linux --dry-run
-
-# Install systemd unit (AmbientCapabilities=CAP_NET_ADMIN), udev & PolicyKit rules:
-sudo ./tetherx setup-linux
-sudo systemctl enable --now tetherx
-```
-
-When `tetherx0` TUN is active, TetherX uses kernel-level routing directly and keeps GNOME desktop proxy disabled.
-
-If an unclean crash ever interrupts system-wide or GNOME proxy mode, recover your original host routes, DNS, and desktop proxy cleanly:
-```bash
-tetherx doctor --recover
-sudo tetherx doctor --system --recover
+# Android APK:
+cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew assembleDebug
 ```
 
 ---
@@ -140,38 +121,32 @@ sudo tetherx doctor --system --recover
 
 | Command | Description |
 | :--- | :--- |
-| `tetherx install-desktop [--bin PATH] [--dry-run]` | Install desktop app icon, `.desktop` launcher, and user `systemd` service |
-| `tetherx open [--no-browser]` | Start user daemon if needed and open TetherX in a standalone app window |
-| `tetherx daemon [--system]` | Run the bridge daemon, proxies, phone-routed DNS engine, and Web UI (`http://127.0.0.1:17420`) |
-| `tetherx up [serial] [--mode forward\|both\|reverse\|lan] [--transport auto\|adb\|aoa\|wifi]` | Connect and wake/configure a device |
-| `tetherx pair <6-digit-code\|uri>` | Pair a phone for No-USB Wireless Mode (`482910` or `tetherx://pair?...`) |
-| `tetherx down [serial]` | Disconnect a device (suppresses auto-reconnect until next `up` or replug) |
-| `tetherx status [--json]` | Show daemon, primary uplink, RTT, TUN, GNOME proxy, and session stats |
+| `tetherx activate "<TXPRO-1...>"` | Verify offline & activate a TetherX Pro license key |
+| `tetherx license [--deactivate]` | Show current Free/Pro edition & order metadata (or deactivate) |
+| `tetherx install-desktop [--bin PATH] [--dry-run]` | Install Linux desktop launcher, icon, and user `systemd` service |
+| `tetherx open [--no-browser]` | Start daemon if needed and open TetherX control window |
+| `tetherx daemon [--system]` | Run bridge daemon, proxies, DNS engine, and Web UI (`http://127.0.0.1:17420`) |
+| `tetherx up [serial] [--mode forward\|both\|reverse\|lan] [--transport auto\|adb\|aoa\|wifi]` | Connect and configure a device |
+| `tetherx pair <6-digit-code\|uri>` | Pair a wireless peer (requires Pro) |
+| `tetherx down [serial]` | Disconnect a device |
+| `tetherx status [--json]` | Show daemon, uplink, RTT, TUN/Auto-Proxy, and license status |
 | `tetherx devices [--json]` | List observed ADB / AOA devices |
-| `tetherx forward <serial> <localPort:remotePort>` | Forward a local TCP port into a device's Virtual LAN IP |
-| `tetherx logs [--limit N] [--follow]` | Show recent daemon events and DNS query/block logs |
-| `tetherx doctor [--recover]` | Run diagnostics and optionally restore stale `netstate.json` / `proxystate.json` state |
-| `tetherx setup-linux [--dry-run]` | Install least-privilege `systemd` (`CAP_NET_ADMIN`), `udev`, and PolicyKit configuration |
+| `tetherx logs [--limit N] [--follow]` | Show recent daemon events and DNS query logs |
+| `tetherx doctor [--recover]` | Diagnose & recover stale routing or proxy snapshots |
+| `tetherx setup-linux [--dry-run]` | Install Linux least-privilege `systemd` (`CAP_NET_ADMIN`) & `udev` rules |
 
 ---
 
-## Testing & Benchmarking
+## Testing & Verification
 
 ```bash
-# Go tests (pure-Go and AOA race suite)
-go test -race ./...
-go test -tags aoa -race ./...
-go vet ./...
-
-# Android unit tests
+go vet ./... && go vet -tags aoa ./...
+go test -race ./... && go test -tags aoa -race ./...
 cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew testDebugUnitTest
-
-# Live ADB throughput & latency benchmark
-bash scripts/bench.sh
 ```
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Open-core codebase licensed under MIT — see [LICENSE](LICENSE).

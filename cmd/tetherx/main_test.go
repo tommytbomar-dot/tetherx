@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -31,6 +32,7 @@ import (
 	"github.com/tetherx/tetherx/internal/control"
 	"github.com/tetherx/tetherx/internal/desktopproxy"
 	"github.com/tetherx/tetherx/internal/dns"
+	"github.com/tetherx/tetherx/internal/license"
 	"github.com/tetherx/tetherx/internal/netmgr"
 	"github.com/tetherx/tetherx/internal/netstack"
 	"github.com/tetherx/tetherx/internal/proto"
@@ -1656,6 +1658,7 @@ func TestWirelessPairCLIAndControlAPI(t *testing.T) {
 		NetStateFile: filepath.Join(dir, "netstate.json"),
 	}
 	d := newDaemonRuntime(cfg, paths, mgr, stk, dnsSrv, nil, nil, stackCfg, "")
+	d.licenseStore = license.NewUnlockedForTest()
 	defer d.wg.Wait()
 
 	ctrl := control.NewServer(control.Options{
@@ -1667,6 +1670,9 @@ func TestWirelessPairCLIAndControlAPI(t *testing.T) {
 		PairWireless:       d.pairWireless,
 		ListWirelessPeers:  d.listWirelessPeers,
 		RemoveWirelessPeer: d.removeWirelessPeer,
+		LicenseStatus:      d.licenseStore.Status,
+		ActivateLicense:    d.licenseStore.Activate,
+		DeactivateLicense:  d.licenseStore.Deactivate,
 	})
 	if err := ctrl.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -1740,6 +1746,137 @@ func TestWirelessPairCLIAndControlAPI(t *testing.T) {
 	_ = cfgResp.Body.Close()
 	if cfgResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/config with transport=wifi status=%d", cfgResp.StatusCode)
+	}
+}
+
+func TestLicenseGatingAndActivationAPI(t *testing.T) {
+	t.Setenv("TETHERX_LICENSE_KEY", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Control.WebUIAddr = "127.0.0.1:0"
+
+	paths := config.Paths{
+		StateDir:     dir,
+		SocketFile:   filepath.Join(dir, "tetherx.sock"),
+		ConfigFile:   filepath.Join(dir, "config.toml"),
+		NetStateFile: filepath.Join(dir, "netstate.json"),
+		LicenseFile:  filepath.Join(dir, "license.key"),
+	}
+	leases, _ := config.NewLeaseStore(filepath.Join(dir, "leases.json"))
+	mgr := session.NewManager(leases)
+	stackCfg, _ := buildNetstackConfig(cfg)
+	dnsSrv, err := dns.NewServer(cfg.DNS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stk, err := netstack.New(stackCfg, mgr, dnsSrv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stk.Close()
+
+	d := newDaemonRuntime(cfg, paths, mgr, stk, dnsSrv, nil, nil, stackCfg, "")
+	d.licenseStore = license.NewStore(paths.LicenseFile, pub)
+	defer d.wg.Wait()
+
+	ctrl := control.NewServer(control.Options{
+		WebUIAddr:          "127.0.0.1:0",
+		SocketPath:         paths.SocketFile,
+		ConfigPath:         paths.ConfigFile,
+		Config:             cfg,
+		Manager:            mgr,
+		PairWireless:       d.pairWireless,
+		ListWirelessPeers:  d.listWirelessPeers,
+		RemoveWirelessPeer: d.removeWirelessPeer,
+		LicenseStatus:      d.licenseStore.Status,
+		ActivateLicense:    d.licenseStore.Activate,
+		DeactivateLicense:  d.licenseStore.Deactivate,
+	})
+	if err := ctrl.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+
+	baseURL := "http://" + ctrl.HTTPAddr()
+
+	// 1. Starts on Free tier.
+	resp, err := http.Get(baseURL + "/api/license")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st license.Status
+	_ = json.NewDecoder(resp.Body).Decode(&st)
+	_ = resp.Body.Close()
+	if st.Active || st.Tier != "free" {
+		t.Fatalf("expected free tier initially, got %+v", st)
+	}
+
+	// 2. Wireless pairing is gated behind Pro.
+	pairResp, err := http.Post(baseURL+"/api/wireless/pair", "application/json", strings.NewReader(`{"code":"123456","host":"127.0.0.1","port":19443}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairBody, _ := io.ReadAll(pairResp.Body)
+	_ = pairResp.Body.Close()
+	if pairResp.StatusCode == http.StatusOK || !strings.Contains(strings.ToLower(string(pairBody)), "pro") {
+		t.Fatalf("expected Pro gate on wireless pair, status=%d body=%s", pairResp.StatusCode, string(pairBody))
+	}
+
+	// 3. Invalid license key is rejected with 400.
+	badResp, err := http.Post(baseURL+"/api/license", "application/json", strings.NewReader(`{"key":"TXPRO-1.bad.sig"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid key, got %d", badResp.StatusCode)
+	}
+
+	// 4. Signed license key activates Pro and persists.
+	keyStr, err := license.Sign(priv, license.Payload{
+		OrderID: "ORD-TEST-1",
+		Email:   "buyer@example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actBody, _ := json.Marshal(map[string]string{"key": keyStr})
+	actResp, err := http.Post(baseURL+"/api/license", "application/json", bytes.NewReader(actBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actSt license.Status
+	_ = json.NewDecoder(actResp.Body).Decode(&actSt)
+	_ = actResp.Body.Close()
+	if actResp.StatusCode != http.StatusOK || !actSt.Active || actSt.Tier != "pro" || actSt.OrderID != "ORD-TEST-1" {
+		t.Fatalf("expected active Pro license, status=%d st=%+v", actResp.StatusCode, actSt)
+	}
+
+	// 5. Wireless pairing is no longer blocked by license gate once Pro is active.
+	_, err = d.pairWireless(ctx, control.WirelessPairRequest{URI: "TXW1://127.0.0.1:1/tok123"})
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "tetherx pro") {
+		t.Fatalf("unexpected Pro gate error after activation: %v", err)
+	}
+
+	// 6. DELETE /api/license reverts to Free tier.
+	delReq, _ := http.NewRequestWithContext(ctx, http.MethodDelete, baseURL+"/api/license", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delSt license.Status
+	_ = json.NewDecoder(delResp.Body).Decode(&delSt)
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK || delSt.Active || delSt.Tier != "free" {
+		t.Fatalf("expected free tier after deactivate, status=%d st=%+v", delResp.StatusCode, delSt)
 	}
 }
 

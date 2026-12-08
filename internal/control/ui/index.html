@@ -738,6 +738,7 @@
   <div class="header-pills">
     <span class="pill" id="ws-pill"><span class="dot" id="ws-dot"></span><span id="ws-text">Connecting</span></span>
     <span class="pill pill-info" id="tun-pill">Manual Proxy</span>
+    <span class="pill" id="license-pill">Free</span>
   </div>
 </header>
 
@@ -749,7 +750,7 @@
         <span class="hero-indicator" id="hero-indicator"></span>
         <div>
           <h1 class="hero-title" id="hero-headline">Ready — Plug In Your Android Phone</h1>
-          <p class="hero-sub" id="hero-sub">Connect your phone with a USB cable to use its internet on this computer without turning on mobile hotspot.</p>
+          <p class="hero-sub" id="hero-sub">Connect your phone with a USB cable for fast, direct socket-tunneled internet on this computer.</p>
         </div>
       </div>
       <button type="button" class="btn-hero idle" id="hero-connect-btn" disabled>Waiting for USB Phone...</button>
@@ -780,7 +781,7 @@
       <div class="card-head">
         <div>
           <h2 class="card-title" style="margin:0">First-Time Setup (3 Quick Steps)</h2>
-          <p class="card-desc">No root or mobile hotspot plan required. Everything runs directly over USB.</p>
+          <p class="card-desc">No root required. Everything runs through encrypted direct phone sockets.</p>
         </div>
       </div>
       <div class="setup-steps-grid">
@@ -802,31 +803,31 @@
           <span class="step-num" id="step-num-3">3</span>
           <div>
             <div class="step-title">Automatic Connection</div>
-            <div class="step-desc">Your computer connects automatically — no hotspot data plan needed.</div>
+            <div class="step-desc">Your computer routes securely through your phone's direct encrypted tunnel.</div>
           </div>
         </div>
       </div>
     </div>
     <div class="setup-strip-connected" id="setup-connected-strip" style="display:none">
-      <span>All set — your phone is sharing internet over USB without using your carrier hotspot allowance.</span>
+      <span>All set — your phone is sharing internet via direct socket tunneling and encrypted DNS.</span>
       <span class="badge badge-ok" id="setup-transport-badge">USB Active</span>
     </div>
   </section>
 
-  <!-- 3. Hotspot Data Bypass & Routing Cards -->
+  <!-- 3. Direct Phone Socket Tunnel & Routing Cards -->
   <section class="grid-feature">
-    <!-- Hotspot Data Bypass & Live Connection Self-Test -->
+    <!-- Direct Phone Socket Tunnel & Live Connection Self-Test -->
     <div class="card">
       <div class="card-head">
         <div>
-          <h2 class="card-title" style="margin:0">Hotspot Data Bypass &amp; Health</h2>
-          <p class="card-desc">Verifies traffic leaves through your phone's normal data connection.</p>
+          <h2 class="card-title" style="margin:0">Direct Phone Tunnel &amp; Health</h2>
+          <p class="card-desc">Verifies traffic leaves through your phone's direct socket tunnel and encrypted DNS.</p>
         </div>
-        <span class="badge badge-ok" id="bypass-badge">Hotspot Data Bypass Ready</span>
+        <span class="badge badge-ok" id="bypass-badge">Direct Tunnel Ready</span>
       </div>
 
       <div class="status-banner ok" id="bypass-banner">
-        <span>Traffic uses native phone sockets (TTL 64, non-DUN cellular), encrypted-only phone-routed DNS, and transparent HTTP User-Agent masking matching your phone.</span>
+        <span>Traffic uses native phone sockets (TTL 64, cellular direct lock), encrypted-only phone-routed DNS, and HTTP client header normalization.</span>
       </div>
 
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
@@ -850,7 +851,7 @@
           <div class="mini-stat-v" id="st-https">--</div>
         </div>
         <div class="mini-stat">
-          <div class="mini-stat-k">Hotspot Bypass</div>
+          <div class="mini-stat-k">Tunnel Path</div>
           <div class="mini-stat-v" id="st-bypass">--</div>
         </div>
       </div>
@@ -902,16 +903,40 @@
   <section class="card" id="wireless-card">
     <div class="card-head">
       <div>
-        <h2 class="card-title" style="margin:0">Wireless Mode (No USB)</h2>
-        <p class="card-desc">1. Turn on <strong>Mobile Hotspot</strong> on your phone &nbsp;2. Toggle <strong>Wireless Mode</strong> ON in the TetherX app &nbsp;3. Connect PC Wi-Fi to your phone's hotspot &amp; enter the 6-digit code below.</p>
+        <h2 class="card-title" style="margin:0">Wireless Mode (No USB) <span class="badge badge-warn">Pro</span></h2>
+        <p class="card-desc">1. Enable Wi-Fi / Hotspot on your phone &nbsp;2. Toggle <strong>Wireless Mode</strong> ON in the TetherX app &nbsp;3. Connect PC Wi-Fi &amp; enter the 6-digit code below.</p>
       </div>
-      <span class="badge badge-wifi">TLS 1.3 + Bypass</span>
+      <span class="badge badge-wifi">TLS 1.3 Tunnel</span>
+    </div>
+    <div class="status-banner warn" id="wireless-pro-lock" style="display:none;justify-content:space-between;flex-wrap:wrap">
+      <span><strong>TetherX Pro</strong> unlocks cable-free Wireless Mode &amp; multi-device failover. USB tethering stays free forever.</span>
+      <a href="#license-card" target="_blank" rel="noopener" id="wireless-pro-link" style="color:var(--warn);font-weight:700;text-decoration:underline">Unlock Pro ($9.99)</a>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
       <input id="wireless-pair-uri" type="text" placeholder="Enter 6-digit code from phone (e.g. 482910) or paste tetherx://pair URI" style="flex:1;min-width:240px" class="mono">
       <button type="button" class="primary" id="wireless-pair-btn">Pair Phone</button>
     </div>
     <div id="wireless-peers-list" class="mono" style="font-size:12.5px;color:var(--muted)">No wireless phones paired yet.</div>
+  </section>
+
+  <!-- 3c. TetherX Pro License Card -->
+  <section class="card" id="license-card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" style="margin:0">TetherX Edition &amp; Offline License</h2>
+        <p class="card-desc">100% offline Ed25519 license check — no account, no phone-home tracking.</p>
+      </div>
+      <span class="badge badge-muted" id="license-status-badge">Free Edition</span>
+    </div>
+    <div class="status-banner info" id="license-status-msg">
+      <span>Free includes unlimited USB phone tethering &amp; encrypted DNS. Upgrade to Pro ($9.99 lifetime) to unlock No-USB Wireless Mode &amp; multi-device failover.</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <input id="license-key-input" type="text" placeholder="Paste TXPRO-1... license key" style="flex:1;min-width:240px" class="mono">
+      <button type="button" class="primary" id="license-activate-btn">Activate Pro</button>
+      <button type="button" class="danger" id="license-deactivate-btn" style="display:none">Deactivate</button>
+      <a href="#license-card" target="_blank" rel="noopener" id="license-checkout-link" style="color:var(--accent-soft);font-size:13px;font-weight:600;padding:8px 10px">Get Pro ($9.99 Lifetime) &rarr;</a>
+    </div>
   </section>
 
   <!-- 4. What Would You Like To Share? (4 Mode Cards) -->
@@ -1282,9 +1307,9 @@
       $("setup-card").style.display = "none";
       $("setup-connected-strip").style.display = "flex";
       $("setup-transport-badge").textContent = uplink ? `${transport} • ${uplink}` : `${transport} Active`;
-      $("bypass-badge").textContent = uplink ? `Hotspot Bypass Active (${uplink})` : "Hotspot Data Bypass Active";
+      $("bypass-badge").textContent = uplink ? `Direct Tunnel Active (${uplink})` : "Direct Tunnel Active";
       $("bypass-badge").className = "badge badge-ok";
-      $("bypass-banner").innerHTML = `<span>Traffic uses native phone sockets (TTL 64, ${uplink ? esc(uplink) + ", " : ""}non-DUN), encrypted-only phone-routed DNS, and transparent HTTP User-Agent masking matching your phone.</span>`;
+      $("bypass-banner").innerHTML = `<span>Traffic uses native phone sockets (TTL 64, ${uplink ? esc(uplink) + ", " : ""}cellular direct), encrypted-only phone-routed DNS, and HTTP client header normalization.</span>`;
     } else if (readyDev) {
       heroCard.className = "card hero-card state-waiting";
       indicator.className = "hero-indicator waiting";
@@ -1300,7 +1325,7 @@
 
       $("setup-card").style.display = "block";
       $("setup-connected-strip").style.display = "none";
-      $("bypass-badge").textContent = "Hotspot Data Bypass Ready";
+      $("bypass-badge").textContent = "Direct Tunnel Ready";
       $("bypass-badge").className = "badge badge-ok";
     } else if (unauthDev) {
       heroCard.className = "card hero-card state-waiting";
@@ -1317,13 +1342,13 @@
 
       $("setup-card").style.display = "block";
       $("setup-connected-strip").style.display = "none";
-      $("bypass-badge").textContent = "Hotspot Data Bypass Ready";
+      $("bypass-badge").textContent = "Direct Tunnel Ready";
       $("bypass-badge").className = "badge badge-ok";
     } else {
       heroCard.className = "card hero-card";
       indicator.className = "hero-indicator";
       headline.textContent = "Ready — Plug In Your Android Phone";
-      sub.textContent = "Connect your phone with a USB cable to use its internet on this computer without turning on mobile hotspot.";
+      sub.textContent = "Connect your phone with a USB cable for fast, direct socket-tunneled internet on this computer.";
       $("hero-ping-sub").textContent = "USB link latency";
 
       if (!heroActionBusy) {
@@ -1334,7 +1359,7 @@
 
       $("setup-card").style.display = "block";
       $("setup-connected-strip").style.display = "none";
-      $("bypass-badge").textContent = "Hotspot Data Bypass Ready";
+      $("bypass-badge").textContent = "Direct Tunnel Ready";
       $("bypass-badge").className = "badge badge-ok";
     }
   }
@@ -1541,6 +1566,46 @@
     $("cfg-upstreams").value = ((cfg.DNS && cfg.DNS.Upstreams) || []).join("\n");
   }
 
+  function renderLicense(data) {
+    const lic = (data && data.license) || {};
+    const active = Boolean(lic.active);
+    const pill = $("license-pill");
+    const badge = $("license-status-badge");
+    const msg = $("license-status-msg");
+    const lock = $("wireless-pro-lock");
+    const deact = $("license-deactivate-btn");
+    const checkout = $("license-checkout-link");
+    const proLink = $("wireless-pro-link");
+
+    if (lic.checkout_url) {
+      checkout.href = lic.checkout_url;
+      proLink.href = lic.checkout_url;
+    }
+
+    if (active) {
+      pill.textContent = "Pro ✓";
+      pill.className = "pill pill-info";
+      badge.textContent = "Pro Active";
+      badge.className = "badge badge-ok";
+      const meta = [lic.order_id ? "Order: " + esc(lic.order_id) : "", lic.email ? esc(lic.email) : ""].filter(Boolean).join(" • ");
+      msg.className = "status-banner ok";
+      msg.innerHTML = `<span><strong>TetherX Pro is unlocked.</strong> Wireless Mode (No USB) and multi-device failover are active.${meta ? " (" + meta + ")" : ""}</span>`;
+      lock.style.display = "none";
+      deact.style.display = lic.source === "file" ? "inline-flex" : "none";
+    } else {
+      pill.textContent = "Free";
+      pill.className = "pill";
+      badge.textContent = "Free Edition";
+      badge.className = "badge badge-muted";
+      msg.className = lic.error ? "status-banner err" : "status-banner info";
+      msg.innerHTML = lic.error
+        ? `<span>License warning: ${esc(lic.error)}</span>`
+        : `<span>Free includes unlimited USB phone tethering &amp; encrypted DNS. Upgrade to Pro ($9.99 lifetime) to unlock No-USB Wireless Mode &amp; multi-device failover.</span>`;
+      lock.style.display = "flex";
+      deact.style.display = "none";
+    }
+  }
+
   function applyTelemetry(data) {
     lastState = data;
     $("kpi-rx").textContent = `${Number(data.rx_mbps || 0).toFixed(2)} Mbps`;
@@ -1554,6 +1619,7 @@
       btn.classList.toggle("active", btn.dataset.mode === data.mode);
     }
 
+    renderLicense(data);
     renderHeroAndSetup(data);
     renderRouting(data);
     renderChart(data.rx_mbps, data.tx_mbps);
@@ -1595,6 +1661,40 @@
       }).join("");
     } catch (_) {}
   }
+
+  $("license-activate-btn").addEventListener("click", async () => {
+    const input = $("license-key-input");
+    const key = (input.value || "").trim();
+    if (!key) {
+      toast("Paste your TXPRO-1 license key first");
+      return;
+    }
+    const btn = $("license-activate-btn");
+    btn.disabled = true;
+    try {
+      await postJSON("/api/license", { key });
+      input.value = "";
+      toast("TetherX Pro unlocked!");
+      const fresh = await fetch("/api/status").then((r) => r.json()).catch(() => null);
+      if (fresh) applyTelemetry(fresh);
+    } catch (err) {
+      toast("Activation failed: " + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("license-deactivate-btn").addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/license", { method: "DELETE" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      toast("Reverted to Free Edition");
+      const fresh = await fetch("/api/status").then((r) => r.json()).catch(() => null);
+      if (fresh) applyTelemetry(fresh);
+    } catch (err) {
+      toast("Deactivate failed: " + err.message);
+    }
+  });
 
   $("wireless-pair-btn").addEventListener("click", async () => {
     const input = $("wireless-pair-uri");
@@ -1725,8 +1825,8 @@
       $("st-dns").textContent = (res && res.dns_upstream) ? `${dnsEnc}${res.dns_upstream}${dnsLat}` : "--";
       $("st-https").textContent = (res && res.https_latency_ms != null) ? `${Number(res.https_latency_ms).toFixed(1)} ms` : "--";
       if (res && res.hotspot_bypass) {
-        const uaTag = res.user_agent_masked ? "HTTP UA Masked" : "HTTP UA Unmasked";
-        $("st-bypass").textContent = `TTL 64 • Non-DUN • ${uaTag}`;
+        const uaTag = res.user_agent_masked ? "UA Normalized" : "Direct Socket";
+        $("st-bypass").textContent = `TTL 64 • Cellular Direct • ${uaTag}`;
       } else if (res && res.via_phone === false) {
         $("st-bypass").textContent = "Not routed via phone";
       } else {

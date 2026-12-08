@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-const version = "0.1.0"
+const version = "1.1.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -43,6 +43,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return cmdDown(ctx, args[1:], stdout, stderr)
 	case "pair":
 		return cmdPair(ctx, args[1:], stdout, stderr)
+	case "activate":
+		return cmdActivate(ctx, args[1:], stdout, stderr)
+	case "license":
+		return cmdLicense(ctx, args[1:], stdout, stderr)
 	case "status":
 		return cmdStatus(ctx, args[1:], stdout, stderr)
 	case "devices":
@@ -75,7 +79,9 @@ Commands:
   daemon [--system] [--config PATH]          Run TetherX daemon, proxies, and Web UI
   up [serial] [--mode M] [--transport T]     Connect/wake Android device (M=both|forward|reverse|lan, T=auto|adb|aoa|wifi)
   down [serial]                              Disconnect active device session(s)
-  pair <tetherx://pair?...>                  Pair a phone for no-USB Wi-Fi Direct / LAN tethering
+  pair <code | tetherx://pair?...>         [Pro] Pair a phone for No-USB Wireless mode
+  activate <TXPRO-1...>                      Activate TetherX Pro offline license key
+  license                                    Show active TetherX edition and license status
   status [--json]                            Show active sessions, primary uplink, and throughput
   devices [--json]                           List detected Android devices and transport status
   forward <serial> <localPort:remotePort>    Forward a local TCP port to a device over Virtual LAN
