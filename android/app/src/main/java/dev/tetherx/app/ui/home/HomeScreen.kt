@@ -54,6 +54,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -179,15 +180,25 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(Space.md),
         ) {
             item(key = "autopause") {
+                val allowance = state.autoPauseReason == TetherXService.REASON_ALLOWANCE
                 Banner(
                     visible = state.autoPauseReason != null,
                     icon = Icons.Rounded.PauseCircle,
-                    title = "Sharing paused automatically",
-                    body = state.autoPauseReason,
+                    title = if (allowance) "Guest devices paused" else "Sharing paused automatically",
+                    body = if (allowance) {
+                        "Hotspot allowance reached. USB sharing to your computer keeps working."
+                    } else {
+                        state.autoPauseReason
+                    },
                     container = TetherXTheme.status.connecting.container,
                     onContainer = TetherXTheme.status.connecting.onContainer,
-                    actionLabel = "Resume",
-                    onAction = { actions.pauseHotspot(false) },
+                    actionLabel = if (allowance) "Resume 1 h" else "Resume",
+                    onAction = { if (allowance) actions.resumeAllowance(false) else actions.pauseHotspot(false) },
+                    extra = if (allowance) {
+                        { TextButton(onClick = { actions.resumeAllowance(true) }) { Text("Resume until the cycle resets") } }
+                    } else {
+                        null
+                    },
                 )
             }
             item(key = "readiness") {

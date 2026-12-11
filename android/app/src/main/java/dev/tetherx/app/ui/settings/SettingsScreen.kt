@@ -188,6 +188,9 @@ fun SettingsScreen(
                 )
             }
 
+            item(key = "h-allowance") { SectionHeader("Hotspot allowance") }
+            item(key = "g-allowance") { AllowanceSettingsGroup(onSave = actions::saveAllowancePlan) }
+
             item(key = "h-setup") { SectionHeader("Permissions") }
             item(key = "g-setup") {
                 GroupedCard(
@@ -271,7 +274,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     icon: ImageVector,
     title: String,
     subtitle: String?,

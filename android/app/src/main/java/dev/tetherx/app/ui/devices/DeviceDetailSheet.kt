@@ -60,6 +60,10 @@ internal fun DeviceDetailSheet(
     dailyBytes: List<Long>,
     nowMs: Long,
     today: String,
+    /** Bytes this device used since the billing cycle started. */
+    cycleBytes: Long,
+    /** "Resets on day N…" explanation under the cycle-cap chips. */
+    cycleNote: String,
     onSave: (DeviceProfile) -> Unit,
     onForget: () -> Unit,
 ) {
@@ -179,6 +183,29 @@ internal fun DeviceDetailSheet(
                 )
             }
         }
+
+        Row(verticalAlignment = Alignment.Bottom) {
+            SheetLabel("Billing-cycle cap", Modifier.weight(1f))
+            Text(
+                "This cycle ${formatBytes(cycleBytes)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            CYCLE_CAP_OPTIONS_MB.forEach { mb ->
+                FilterChip(
+                    selected = profile.cycleCapMb.coerceAtLeast(0) == mb,
+                    onClick = { update(profile.copy(cycleCapMb = mb)) },
+                    label = { Text(dailyCapLabel(mb)) },
+                )
+            }
+        }
+        Text(
+            cycleNote,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         HorizontalDivider()
         Row(verticalAlignment = Alignment.Bottom) {

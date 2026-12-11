@@ -74,6 +74,18 @@ class FileUsageHistoryStore(
         data[dayKey(atMs)]?.get(address)?.let { it.rx + it.tx } ?: 0L
     }
 
+    /**
+     * rx+tx bytes for [address] on local days >= [fromDay] (`yyyy-MM-dd`), e.g. since the billing
+     * cycle started. Cheap (at most [retainDays] map lookups); called from proxy worker threads.
+     */
+    fun bytesSince(address: String, fromDay: String): Long = synchronized(lock) {
+        var total = 0L
+        for ((day, m) in data) {
+            if (day >= fromDay) m[address]?.let { total += it.rx + it.tx }
+        }
+        total
+    }
+
     /** Writes pending changes now (call on service stop). */
     fun flush() {
         synchronized(lock) {

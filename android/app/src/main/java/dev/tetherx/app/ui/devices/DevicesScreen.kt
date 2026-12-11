@@ -64,8 +64,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import dev.tetherx.app.allowance.AllowanceHub
 import dev.tetherx.app.service.ServiceState
 import dev.tetherx.app.ui.AddDeviceCard
+import dev.tetherx.app.ui.allowance.currentCycleKey
 import dev.tetherx.app.ui.JoinQrCard
 import dev.tetherx.app.ui.TetherXActions
 import dev.tetherx.app.ui.formatBytes
@@ -153,6 +156,12 @@ fun DevicesScreen(state: ServiceState, actions: TetherXActions, modifier: Modifi
             val days = lastNDays(today, 7)
             days to deviceDailySeries(usage, selected.address, days)
         }
+        // Per-device cycle caps follow the allowance plan's reset day (default: the 1st).
+        val plan by AllowanceHub.plan.collectAsState()
+        val cycleKey = remember(plan, today) { currentCycleKey(plan, System.currentTimeMillis(), ZoneId.systemDefault()) }
+        val cycleBytes = remember(usage, selected.address, cycleKey) { deviceBytesSince(usage, selected.address, cycleKey) }
+        val cycleNote = "Cycle started $cycleKey and resets on day ${plan.anchorDay} " +
+            "(Settings > Hotspot allowance). Counted per device by TetherX."
         ModalBottomSheet(
             onDismissRequest = { selectedAddress = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -163,6 +172,8 @@ fun DevicesScreen(state: ServiceState, actions: TetherXActions, modifier: Modifi
                 dailyBytes = series.second,
                 nowMs = nowMs,
                 today = today,
+                cycleBytes = cycleBytes,
+                cycleNote = cycleNote,
                 onSave = actions::setDeviceProfile,
                 onForget = {
                     actions.forgetDevice(selected.address)

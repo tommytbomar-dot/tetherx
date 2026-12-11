@@ -518,6 +518,7 @@ class StandaloneProxyServer(
         val message = when (decision) {
             PolicyDecision.BLOCK_DEVICE -> "This device is paused by the phone owner"
             PolicyDecision.CAP_REACHED -> "Daily data limit reached"
+            PolicyDecision.CYCLE_CAP_REACHED -> "Data limit for this billing cycle reached"
             else -> "Blocked by the TetherX ad blocker"
         }
         val html = "<!doctype html><html><head><meta charset=\"utf-8\">" +
@@ -812,7 +813,7 @@ class StandaloneProxyServer(
      */
     private fun handleSocksUdpAssociate(client: Socket, clientKey: String, rawIn: InputStream, rawOut: OutputStream) {
         val refusal = policyRefusal(clientKey, null, countHostBlock = false)
-        if (refusal == PolicyDecision.BLOCK_DEVICE || refusal == PolicyDecision.CAP_REACHED) {
+        if (refusal != null && refusal.refusesDevice) {
             sendSocksReply(rawOut, 0x02) // Connection not allowed by ruleset
             return
         }
@@ -1061,7 +1062,7 @@ class StandaloneProxyServer(
                     nextPolicyCheckNs = now + POLICY_RECHECK_NS
                     // Pausing a device or hitting its cap also ends tunnels already open.
                     val d = policyRefusal(key, null, countHostBlock = false)
-                    if (d == PolicyDecision.BLOCK_DEVICE || d == PolicyDecision.CAP_REACHED) break
+                    if (d != null && d.refusesDevice) break
                 }
                 if (rate > 0L && !rateLimiter.acquire(key, upload, read, rate) { running.get() }) break
             }
