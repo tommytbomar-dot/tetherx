@@ -162,6 +162,11 @@ class ForwardProxyEngine(
         private const val MAX_TCP_CHUNK = 8 * 1024
         private const val WINDOW_ACK_THRESHOLD = 256 * 1024L
         private const val MAX_OUTBOUND_QUEUE_BYTES = 2L * TxProto.DEFAULT_STREAM_WINDOW
+
+        // Credit the phone grants the computer per stream (computer -> internet direction).
+        // 2 MiB x dozens of streams reopening after a reconnect spiked the heap to ~200 MB
+        // and froze the UI. 512 KiB still allows ~80 Mbps per stream at 50 ms RTT.
+        internal const val PHONE_RECEIVE_WINDOW = 512L * 1024
         private const val TCP_SOCKET_RCVBUF = 512 * 1024
         private const val UDP_SOCKET_BUF_BYTES = 1024 * 1024
         private const val MAX_UDP_PACKET = 65_507
@@ -472,7 +477,7 @@ class ForwardProxyEngine(
             return
         }
 
-        if (!frameSink.sendTcpOpenAck(stream.streamId, STATUS_OK, TxProto.DEFAULT_STREAM_WINDOW.toLong())) {
+        if (!frameSink.sendTcpOpenAck(stream.streamId, STATUS_OK, PHONE_RECEIVE_WINDOW)) {
             closeStream(stream, sendRst = false)
             return
         }

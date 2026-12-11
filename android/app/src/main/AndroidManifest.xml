@@ -28,6 +28,7 @@
         android:required="false" />
 
     <application
+        android:largeHeap="true"
         android:allowBackup="false"
         android:label="TetherX"
         android:supportsRtl="true"

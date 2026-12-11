@@ -171,7 +171,7 @@ class ForwardProxyEngineTest {
             val ackFrame = frames.first { it.type == TxProto.TYPE_TCP_OPEN_ACK && it.streamId == 7 }
             val ack = TxProto.decodeTcpOpenAck(ackFrame.payload)
             assertEquals(0L, ack.statusCode)
-            assertEquals(TxProto.DEFAULT_STREAM_WINDOW.toLong(), ack.initialWindow)
+            assertEquals(ForwardProxyEngine.PHONE_RECEIVE_WINDOW, ack.initialWindow)
         } finally {
             engine.closeAll()
         }
