@@ -422,23 +422,17 @@ private fun StaticRing(color: Color) {
 
 @Composable
 private fun StatTile(label: String, icon: ImageVector, mbps: Double, color: Color, modifier: Modifier) {
-    val animated by animateFloatAsState(
-        targetValue = if (mbps.isFinite()) mbps.toFloat().coerceAtLeast(0f) else 0f,
-        animationSpec = tween(Motion.DurMedium, easing = Motion.Standard),
-        label = label,
-    )
-    val (num, unit) = splitRate(animated.toDouble())
+    // No count-up tween: animating the text changes semantics every frame, and with any
+    // accessibility service enabled Compose then re-diffs the whole semantics tree on the
+    // main thread continuously (caused ANRs on a phone with a shopping-assistant service).
+    val value = if (mbps.isFinite()) mbps.coerceAtLeast(0.0) else 0.0
+    val (num, unit) = splitRate(value)
     TileFrame(label, icon, num, unit, color, modifier, a11y = "$label $num $unit")
 }
 
 @Composable
 private fun LatencyTile(rttMs: Double, connected: Boolean, color: Color, modifier: Modifier) {
-    val animated by animateFloatAsState(
-        targetValue = if (rttMs.isFinite()) rttMs.toFloat().coerceAtLeast(0f) else 0f,
-        animationSpec = tween(Motion.DurMedium, easing = Motion.Standard),
-        label = "rtt",
-    )
-    val text = formatRttMs(animated.toDouble(), connected)
+    val text = formatRttMs(if (rttMs.isFinite()) rttMs.coerceAtLeast(0.0) else 0.0, connected)
     val num = text.removeSuffix(" ms")
     TileFrame("Latency", Icons.Rounded.Speed, num, if (num == "--") "" else "ms", color, modifier, a11y = "Latency $text")
 }
