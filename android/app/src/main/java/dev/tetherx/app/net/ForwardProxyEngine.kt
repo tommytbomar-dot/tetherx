@@ -156,12 +156,18 @@ class ForwardProxyEngine(
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val ICMP_TIMEOUT_MS = 2_000
         private const val UDP_SOCKET_READ_TIMEOUT_MS = 2_000
-        private const val MAX_TCP_CHUNK = 64 * 1024
+        // Kept under ART's large-object threshold (12 KB). Larger arrays are mmap'd and
+        // unmapped one by one, and at download speed that churn starved the UI thread
+        // (ANR "WaitingForGcToComplete"). Both the read buffer and each frame copy stay small.
+        private const val MAX_TCP_CHUNK = 8 * 1024
         private const val WINDOW_ACK_THRESHOLD = 256 * 1024L
         private const val MAX_OUTBOUND_QUEUE_BYTES = 2L * TxProto.DEFAULT_STREAM_WINDOW
         private const val TCP_SOCKET_RCVBUF = 512 * 1024
         private const val UDP_SOCKET_BUF_BYTES = 1024 * 1024
         private const val MAX_UDP_PACKET = 65_507
+
+        // One receive buffer per pool thread instead of a new 64 KB large object per flow.
+        private val udpReceiveBuffer = ThreadLocal.withInitial { ByteArray(MAX_UDP_PACKET) }
         private const val ICMP4_ECHO_REQUEST = 8
         private const val ICMP4_ECHO_REPLY = 0
         private const val ICMP6_ECHO_REQUEST = 128
@@ -766,7 +772,7 @@ class ForwardProxyEngine(
     }
 
     private fun runUdpReader(flow: UdpFlow) {
-        val buf = ByteArray(MAX_UDP_PACKET)
+        val buf = udpReceiveBuffer.get()!!
         try {
             while (!flow.closed.get() && !closed.get()) {
                 val pkt = DatagramPacket(buf, buf.size)

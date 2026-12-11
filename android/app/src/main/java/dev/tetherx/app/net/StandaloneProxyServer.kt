@@ -138,6 +138,9 @@ class StandaloneProxyServer(
         }
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val BUFFER_SIZE = 64 * 1024
+
+        // Reused per pool thread so each connection doesn't allocate a 64 KB large object.
+        private val copyBuffer = ThreadLocal.withInitial { ByteArray(BUFFER_SIZE) }
         private const val MAX_HEADER_BYTES = 64 * 1024
         private val HOP_OR_PROXY_HEADERS = setOf(
             "proxy-connection",
@@ -656,7 +659,7 @@ class StandaloneProxyServer(
     }
 
     private fun copyStream(input: InputStream, output: OutputStream, counter: AtomicLong) {
-        val buf = ByteArray(BUFFER_SIZE)
+        val buf = copyBuffer.get()!!
         while (running.get()) {
             val read = try {
                 input.read(buf)
