@@ -23,7 +23,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.system.OsConstants
@@ -31,7 +33,12 @@ import android.webkit.WebSettings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import dev.tetherx.app.data.DailyUsage
+import dev.tetherx.app.data.DeviceProfileStore
+import dev.tetherx.app.data.FileUsageHistoryStore
+import dev.tetherx.app.data.JsonDeviceProfileStore
 import dev.tetherx.app.net.AndroidOutboundNetwork
+import dev.tetherx.app.net.ClientPolicy
 import dev.tetherx.app.net.ForwardProxyEngine
 import dev.tetherx.app.net.SessionEngineFrameSink
 import dev.tetherx.app.net.SplitTunnelMode
@@ -54,6 +61,8 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -174,6 +183,77 @@ class TetherXService : VpnService() {
         const val ACTION_START = "dev.tetherx.app.action.START"
         private const val HOTSPOT_PREFS = "tetherx_hotspot"
         private const val PREF_WIFI_DIRECT_ON = "wifi_direct_on"
+        /** Set by ACTION_STOP ("Stop sharing"); cleared by any explicit start action. */
+        private const val PREF_USER_STOPPED = "user_stopped"
+        private const val PREF_AD_BLOCK = "ad_block"
+        private const val TAG = "TetherX.Service"
+        private const val HOTSPOT_WATCHDOG_TICKS = 10L
+        private const val AUTO_PAUSE_POLL_TICKS = 5L
+        private const val NOTIFICATION_MIN_INTERVAL_MS = 1_000L
+        private const val USAGE_HISTORY_DAYS = 30
+        private const val GROUP_RETRY_MIN_MS = 10_000L
+        private const val GROUP_RETRY_MAX_MS = 5 * 60_000L
+
+        /**
+         * True after the user pressed "Stop sharing" (notification, tile or app) until something
+         * explicitly starts sharing again. MainActivity can use it to skip auto-start on launch.
+         */
+        fun wasStoppedByUser(context: Context): Boolean = runCatching {
+            context.getSharedPreferences(HOTSPOT_PREFS, Context.MODE_PRIVATE).getBoolean(PREF_USER_STOPPED, false)
+        }.getOrDefault(false)
+
+        /** Whether the hotspot should come back on its own (boot, update, process restart). */
+        fun shouldRestoreHotspot(context: Context): Boolean = runCatching {
+            val prefs = context.getSharedPreferences(HOTSPOT_PREFS, Context.MODE_PRIVATE)
+            prefs.getBoolean(PREF_WIFI_DIRECT_ON, false) &&
+                !prefs.getBoolean(PREF_USER_STOPPED, false) &&
+                hasWifiDirectPermission(context)
+        }.getOrDefault(false)
+
+        internal fun hasWifiDirectPermission(context: Context): Boolean {
+            val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.NEARBY_WIFI_DEVICES
+            } else {
+                Manifest.permission.ACCESS_FINE_LOCATION
+            }
+            return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+        }
+
+        /**
+         * Profiles shown in state: stored (user) profiles, with blank names filled from
+         * Wi-Fi Direct device names ([autoNames], IP to name). User-set names always win.
+         */
+        internal fun mergeProfileNames(
+            stored: Map<String, DeviceProfile>,
+            autoNames: Map<String, String>,
+        ): Map<String, DeviceProfile> {
+            if (autoNames.isEmpty()) return stored
+            val out = LinkedHashMap(stored)
+            for ((ip, name) in autoNames) {
+                if (ip.isBlank() || name.isBlank()) continue
+                val existing = out[ip]
+                if (existing == null) {
+                    out[ip] = DeviceProfile(address = ip, name = name)
+                } else if (existing.name.isBlank()) {
+                    out[ip] = existing.copy(name = name)
+                }
+            }
+            return out
+        }
+
+        /** Appends [sample], keeping the newest [ServiceState.SPEED_HISTORY_SIZE]. Idle repeats are skipped. */
+        internal fun appendSpeedSample(history: List<SpeedSample>, sample: SpeedSample): List<SpeedSample> {
+            val last = history.lastOrNull()
+            if (last != null && last.rxMbps == 0.0 && last.txMbps == 0.0 && sample.rxMbps == 0.0 && sample.txMbps == 0.0) {
+                return history
+            }
+            val next = if (history.size >= ServiceState.SPEED_HISTORY_SIZE) {
+                history.subList(history.size - ServiceState.SPEED_HISTORY_SIZE + 1, history.size) + sample
+            } else {
+                history + sample
+            }
+            return next
+        }
         const val ACTION_STOP = "dev.tetherx.app.action.STOP"
         const val ACTION_ATTACH_AOA = "dev.tetherx.app.action.ATTACH_AOA"
         const val ACTION_START_WIRELESS = "dev.tetherx.app.action.START_WIRELESS"
@@ -566,9 +646,48 @@ class TetherXService : VpnService() {
     private val aoaReceiverRegistered = AtomicBoolean(false)
     private var statsScheduler: ScheduledExecutorService? = null
     private var lastStatsTimeMs: Long = 0L
-    private var lastNotifRefreshMs: Long = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var lastRxBytes: Long = 0L
     private var lastTxBytes: Long = 0L
+
+    // --- Persistence, pause, watchdog (all fail-safe: errors are logged, never thrown). ---
+    private var profileStore: DeviceProfileStore? = null
+    private var usageStore: FileUsageHistoryStore? = null
+    private val usageLock = Any()
+    private val usageTracker = UsageDeltaTracker()
+    private var lastPublishedUsage: List<DailyUsage>? = null
+    @Volatile private var storedProfiles: Map<String, DeviceProfile> = emptyMap()
+    @Volatile private var autoDeviceNames: Map<String, String> = emptyMap()
+
+    /**
+     * Proxy policy hook. TODO(policy): net/ProxyPolicyEngine (built separately) will be assigned
+     * here, e.g. `currentPolicy = ProxyPolicyEngine(profiles = { storedProfiles }, todayBytes = ::todayBytes)`,
+     * and refreshed when profiles change. The proxy reads it through [hotspotPolicy], which adds
+     * the pause override on top.
+     */
+    @Volatile var currentPolicy: ClientPolicy = ClientPolicy.AllowAll
+    private val hotspotPolicy: ClientPolicy = PausablePolicy(inner = { currentPolicy }, paused = { isHotspotPaused() })
+
+    @Volatile private var manualPaused = false
+    @Volatile private var autoPauseReason: String? = null
+    /** User resumed while an auto-pause condition held; ignore it until the condition clears. */
+    @Volatile private var autoPauseSuppressed = false
+    private var autoPauseMonitor: AutoPauseMonitor? = null
+
+    private val proxyLock = Any()
+    private var proxyRestartCount = 0
+    private var groupMissingChecks = 0
+    private var groupRetryBackoffMs = GROUP_RETRY_MIN_MS
+    private var nextGroupRetryMs = 0L
+
+    private val notificationLock = Any()
+    private var lastNotificationContent: NotificationContent? = null
+    private var lastNotificationPostMs = 0L
+
+    /** rx+tx bytes [address] moved through the hotspot proxy today (local day). For proxy policy caps. */
+    fun todayBytes(address: String): Long = runCatching { usageStore?.dayBytes(address) ?: 0L }.getOrDefault(0L)
+
+    private fun isHotspotPaused(): Boolean = manualPaused || autoPauseReason != null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val config = synchronized(sessionLock) { activeHelloConfig }
@@ -620,6 +739,8 @@ class TetherXService : VpnService() {
         }
 
         createNotificationChannels()
+        initPersistence()
+        autoPauseMonitor = AutoPauseMonitor(this) { reason -> onAutoPauseChanged(reason) }
         initAoaTransport()
         registerPhysicalNetworkRequest()
         startStatsTicker()
@@ -635,11 +756,16 @@ class TetherXService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // Explicit "Stop sharing": don't resurrect the hotspot on the next app open,
+                // process restart or reboot (audit: reopening the app re-broadcast the hotspot).
+                markUserStopped(true)
+                rememberWifiDirectHotspot(false)
                 stopServiceAndSession()
                 return START_NOT_STICKY
             }
 
             ACTION_START_WIRELESS -> {
+                markUserStopped(false)
                 ensureRunningForeground()
                 startWirelessTransport()
                 return START_STICKY
@@ -651,6 +777,7 @@ class TetherXService : VpnService() {
             }
 
             ACTION_START_WIFI_DIRECT -> {
+                markUserStopped(false)
                 rememberWifiDirectHotspot(true)
                 ensureRunningForeground()
                 startWifiDirectHotspot()
@@ -757,6 +884,7 @@ class TetherXService : VpnService() {
             }
 
             ACTION_START, null -> {
+                if (intent != null) markUserStopped(false)
                 val requestedMode = normalizeMode(intent?.getStringExtra(EXTRA_MODE))
                 if (requestedMode != null) {
                     synchronized(sessionLock) {
@@ -776,22 +904,130 @@ class TetherXService : VpnService() {
         }
     }
 
-    // --- Extension-point stubs (Step 0): state only, no networking side effects yet. ---
+    // --- Device profiles, ad-block flag, hotspot pause ---
 
     private fun onSetDeviceProfile(profile: DeviceProfile) {
-        updateState { it.copy(deviceProfiles = it.deviceProfiles + (profile.address to profile)) }
+        if (profile.address.isBlank()) return
+        runCatching { profileStore?.save(profile) }.onFailure { logW("save profile failed", it) }
+        storedProfiles = storedProfiles + (profile.address to profile)
+        publishDeviceProfiles()
     }
 
     private fun onForgetDevice(address: String) {
-        updateState { it.copy(deviceProfiles = it.deviceProfiles - address) }
+        runCatching { profileStore?.remove(address) }.onFailure { logW("forget profile failed", it) }
+        storedProfiles = storedProfiles - address
+        autoDeviceNames = autoDeviceNames - address
+        publishDeviceProfiles()
     }
 
     private fun onSetAdBlock(enabled: Boolean) {
+        runCatching { hotspotPrefs().edit().putBoolean(PREF_AD_BLOCK, enabled).apply() }
+            .onFailure { logW("save ad-block failed", it) }
         updateState { it.copy(adBlockEnabled = enabled) }
     }
 
     private fun onPauseHotspot(paused: Boolean) {
-        updateState { it.copy(hotspotPaused = paused) }
+        if (paused && !wifiDirectHotspotEnabled.get()) return
+        manualPaused = paused
+        if (!paused && autoPauseReason != null) {
+            // Manual resume overrides the current auto-pause until its condition clears.
+            autoPauseSuppressed = true
+            autoPauseReason = null
+        }
+        logI("hotspot ${if (paused) "paused" else "resumed"} by user")
+        applyPauseState()
+    }
+
+    private fun onAutoPauseChanged(reason: String?) {
+        if (!wifiDirectHotspotEnabled.get()) return
+        if (reason == null) {
+            autoPauseSuppressed = false
+            if (autoPauseReason == null) return
+            autoPauseReason = null
+            logI("auto-pause cleared")
+        } else {
+            if (autoPauseSuppressed || autoPauseReason == reason) return
+            autoPauseReason = reason
+            logI("auto-pause: $reason")
+        }
+        applyPauseState()
+    }
+
+    private fun applyPauseState() {
+        val enabled = wifiDirectHotspotEnabled.get()
+        val paused = enabled && isHotspotPaused()
+        val reason = if (enabled) autoPauseReason else null
+        updateState { it.copy(hotspotPaused = paused, autoPauseReason = reason) }
+        refreshForegroundNotification()
+    }
+
+    private fun resetPauseState() {
+        manualPaused = false
+        autoPauseReason = null
+        autoPauseSuppressed = false
+        autoPauseMonitor?.reset()
+    }
+
+    private fun initPersistence() {
+        runCatching {
+            val ps = JsonDeviceProfileStore(this)
+            profileStore = ps
+            storedProfiles = ps.load()
+        }.onFailure { logW("device profile store unavailable", it) }
+        runCatching {
+            usageStore = FileUsageHistoryStore(this)
+        }.onFailure { logW("usage history store unavailable", it) }
+        val adBlock = runCatching { hotspotPrefs().getBoolean(PREF_AD_BLOCK, false) }.getOrDefault(false)
+        val usage = currentUsageHistory()
+        lastPublishedUsage = usageStore?.flow?.value
+        updateState {
+            it.copy(
+                deviceProfiles = mergeProfileNames(storedProfiles, autoDeviceNames),
+                adBlockEnabled = adBlock,
+                usageHistory = usage,
+            )
+        }
+    }
+
+    /** Last [USAGE_HISTORY_DAYS] days, newest last (ServiceState order). */
+    private fun currentUsageHistory(): List<DailyUsage> =
+        runCatching { usageStore?.days(USAGE_HISTORY_DAYS)?.asReversed()?.toList() }.getOrNull().orEmpty()
+
+    private fun publishDeviceProfiles() {
+        val merged = mergeProfileNames(storedProfiles, autoDeviceNames)
+        updateState { it.copy(deviceProfiles = merged) }
+    }
+
+    /** Called from the Wi-Fi Direct controller callback (only API 35+ reports client IPs). */
+    private fun learnWifiDirectNames(ipToName: Map<String, String>) {
+        if (ipToName.isEmpty()) return
+        val next = autoDeviceNames + ipToName
+        if (next == autoDeviceNames) return
+        autoDeviceNames = next
+        publishDeviceProfiles()
+    }
+
+    /** "Stopped" state; persistent fields survive so the UI keeps showing them. */
+    private fun idleState(prev: ServiceState) = ServiceState(
+        running = false,
+        connected = false,
+        mode = prev.mode,
+        status = "idle",
+        deviceProfiles = prev.deviceProfiles,
+        adBlockEnabled = prev.adBlockEnabled,
+        usageHistory = prev.usageHistory,
+    )
+
+    private fun markUserStopped(stopped: Boolean) {
+        runCatching { hotspotPrefs().edit().putBoolean(PREF_USER_STOPPED, stopped).apply() }
+    }
+
+    private fun logI(msg: String) {
+        runCatching { android.util.Log.i(TAG, msg) }
+    }
+
+    private fun logW(msg: String, t: Throwable? = null) {
+        runCatching { android.util.Log.w(TAG, msg, t) }
     }
 
     override fun onRevoke() {
@@ -816,6 +1052,7 @@ class TetherXService : VpnService() {
 
     override fun onDestroy() {
         activeInstance.compareAndSet(this, null)
+        runCatching { usageStore?.flush() }
         runCatching { splitTunnelStore.unregisterChangeListener(prefListener) }
         stopStatsTicker()
         stopAdbListener()
@@ -826,25 +1063,18 @@ class TetherXService : VpnService() {
         teardownVpn()
         releaseWakeLock()
         unregisterPhysicalNetworkRequest()
-        updateState {
-            ServiceState(
-                running = false,
-                connected = false,
-                mode = it.mode,
-                status = "idle",
-            )
-        }
+        updateState { idleState(it) }
         super.onDestroy()
     }
 
     private fun ensureRunningForeground() {
-        val state = _stateFlow.value
-        val nextState = state.copy(
-            running = true,
-            status = if (state.connected) state.status else "listening",
-        )
-        _stateFlow.value = nextState
-        startForegroundWithNotification(buildStatusNotification(nextState))
+        updateState {
+            it.copy(
+                running = true,
+                status = if (it.connected) it.status else "listening",
+            )
+        }
+        startForegroundWithNotification(buildNotification(NotificationBuilder.content(_stateFlow.value)))
         startAdbListener()
         restoreWifiDirectHotspotIfRemembered()
     }
@@ -855,8 +1085,7 @@ class TetherXService : VpnService() {
      */
     private fun restoreWifiDirectHotspotIfRemembered() {
         if (wifiDirectHotspotEnabled.get()) return
-        if (!hotspotPrefs().getBoolean(PREF_WIFI_DIRECT_ON, false)) return
-        if (!hasWifiDirectPermission()) return
+        if (!shouldRestoreHotspot(this)) return
         startWifiDirectHotspot()
     }
 
@@ -864,15 +1093,6 @@ class TetherXService : VpnService() {
 
     private fun rememberWifiDirectHotspot(on: Boolean) {
         runCatching { hotspotPrefs().edit().putBoolean(PREF_WIFI_DIRECT_ON, on).apply() }
-    }
-
-    private fun hasWifiDirectPermission(): Boolean {
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.NEARBY_WIFI_DEVICES
-        } else {
-            Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
     }
 
     /** Keeps the Wi-Fi radio out of power save while devices use the hotspot with the screen off. */
@@ -900,14 +1120,7 @@ class TetherXService : VpnService() {
         teardownVpn()
         cancelConsentNotification()
         releaseWakeLock()
-        updateState {
-            ServiceState(
-                running = false,
-                connected = false,
-                mode = it.mode,
-                status = "idle",
-            )
-        }
+        updateState { idleState(it) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -1019,9 +1232,28 @@ class TetherXService : VpnService() {
             latestWifiDirectInfo = info
             if (wirelessEnabled.get()) refreshWirelessState()
             if (wifiDirectHotspotEnabled.get()) refreshWifiDirectHotspotState()
+            runCatching { learnWifiDirectNames(info.clientIpNames) }.onFailure { logW("name mapping failed", it) }
         }.also { wifiDirectController = it }
         p2p.startGroup()
     }
+
+    private fun buildStandaloneProxy(): StandaloneProxyServer = StandaloneProxyServer(
+        outboundNetworkProvider = { physicalNetwork.get()?.let(::AndroidOutboundNetwork) },
+        pacHostProvider = {
+            latestWifiDirectInfo.ownerIp.ifBlank {
+                WifiDirectController.firstP2pIpv4().ifBlank { WifiDirectController.DEFAULT_OWNER_IP }
+            }
+        },
+        mobileUserAgentProvider = { resolveDefaultUserAgent() },
+        // Pause: refuse new hotspot connections at accept time (loopback stays allowed for the
+        // watchdog probe). The policy below enforces the same once the proxy consults it.
+        clientFilter = { addr ->
+            StandaloneProxyServer.isAllowedClientAddress(addr) &&
+                (addr.isLoopbackAddress || !isHotspotPaused())
+        },
+        // TODO(policy): ProxyPolicyEngine hook. Assign [currentPolicy]; pause wraps it here.
+        policyProvider = { hotspotPolicy },
+    )
 
     private fun startWifiDirectHotspot() {
         if (!wifiDirectHotspotEnabled.compareAndSet(false, true)) {
@@ -1035,15 +1267,13 @@ class TetherXService : VpnService() {
         reselectPhysicalNetwork()
         ensureWifiDirectGroupStarted()
 
-        val proxy = standaloneProxyServer ?: StandaloneProxyServer(
-            outboundNetworkProvider = { physicalNetwork.get()?.let(::AndroidOutboundNetwork) },
-            pacHostProvider = {
-                latestWifiDirectInfo.ownerIp.ifBlank {
-                    WifiDirectController.firstP2pIpv4().ifBlank { WifiDirectController.DEFAULT_OWNER_IP }
-                }
-            },
-            mobileUserAgentProvider = { resolveDefaultUserAgent() },
-        ).also { standaloneProxyServer = it }
+        resetPauseState()
+        groupMissingChecks = 0
+        groupRetryBackoffMs = GROUP_RETRY_MIN_MS
+        nextGroupRetryMs = 0L
+        synchronized(usageLock) { usageTracker.reset() }
+
+        val proxy = standaloneProxyServer ?: buildStandaloneProxy().also { standaloneProxyServer = it }
 
         runCatching {
             proxy.start()
@@ -1075,8 +1305,15 @@ class TetherXService : VpnService() {
     private fun stopWifiDirectHotspot() {
         val wasEnabled = wifiDirectHotspotEnabled.getAndSet(false)
         releaseWifiDirectWifiLock()
-        standaloneProxyServer?.stop()
-        standaloneProxyServer = null
+        // Account the last partial tick before the proxy (and its counters) goes away.
+        standaloneProxyServer?.let { recordHotspotUsage(it, System.currentTimeMillis()) }
+        runCatching { usageStore?.flush() }
+        synchronized(usageLock) { usageTracker.reset() }
+        resetPauseState()
+        synchronized(proxyLock) {
+            standaloneProxyServer?.stop()
+            standaloneProxyServer = null
+        }
         lastStandaloneRxBytes = 0L
         lastStandaloneTxBytes = 0L
         if (!wirelessEnabled.get()) {
@@ -1103,6 +1340,9 @@ class TetherXService : VpnService() {
                 wifiDirectDevices = emptyList(),
                 wifiDirectClientNames = emptyList(),
                 wifiDirectError = null,
+                hotspotPaused = false,
+                autoPauseReason = null,
+                usageHistory = currentUsageHistory(),
                 rxBytes = if (currentSession == null) 0L else it.rxBytes,
                 txBytes = if (currentSession == null) 0L else it.txBytes,
                 rxMbps = if (currentSession == null) 0.0 else it.rxMbps,
@@ -1804,7 +2044,15 @@ class TetherXService : VpnService() {
         statsScheduler = exec
         lastStatsTimeMs = System.currentTimeMillis()
         exec.scheduleWithFixedDelay({
-            publishStatsSnapshot()
+            // An exception escaping a scheduled task cancels all future ticks, so every
+            // stage is isolated.
+            try {
+                publishStatsSnapshot()
+            } catch (t: Throwable) {
+                logW("stats tick failed", t)
+            }
+            runCatching { runHotspotMaintenance() }.onFailure { logW("hotspot maintenance failed", it) }
+            runCatching { maybeRefreshNotification() }.onFailure { logW("notification refresh failed", it) }
         }, 1_000L, 1_000L, TimeUnit.MILLISECONDS)
     }
 
@@ -1838,6 +2086,7 @@ class TetherXService : VpnService() {
                 lastStandaloneTxBytes = snap.txBytes
                 val rxMbps = (rxDelta * 8.0) / (dtSec * 1_000_000.0)
                 val txMbps = (txDelta * 8.0) / (dtSec * 1_000_000.0)
+                val sample = SpeedSample(nowMs, rxMbps, txMbps)
                 updateState {
                     it.copy(
                         rxBytes = snap.rxBytes,
@@ -1845,11 +2094,8 @@ class TetherXService : VpnService() {
                         rxMbps = rxMbps,
                         txMbps = txMbps,
                         wifiDirectActiveConnections = snap.activeConnections,
+                        speedHistory = appendSpeedSample(it.speedHistory, sample),
                     )
-                }
-                if (nowMs - lastNotifRefreshMs >= 3_000L) {
-                    lastNotifRefreshMs = nowMs
-                    refreshForegroundNotification()
                 }
             }
             return
@@ -1865,6 +2111,7 @@ class TetherXService : VpnService() {
 
         val rxMbps = (rxDelta * 8.0) / (dtSec * 1_000_000.0)
         val txMbps = (txDelta * 8.0) / (dtSec * 1_000_000.0)
+        val sample = SpeedSample(nowMs, rxMbps, txMbps)
 
         updateState {
             it.copy(
@@ -1874,6 +2121,7 @@ class TetherXService : VpnService() {
                 rxMbps = rxMbps,
                 txMbps = txMbps,
                 rttMs = snap.rttMs,
+                speedHistory = appendSpeedSample(it.speedHistory, sample),
             )
         }
 
@@ -1887,12 +2135,101 @@ class TetherXService : VpnService() {
                     txBytes = snap.txBytes,
                 ),
             )
-            if (nowMs - lastNotifRefreshMs >= 3_000L) {
-                lastNotifRefreshMs = nowMs
-                refreshForegroundNotification()
+        }
+    }
+
+    /**
+     * Per-tick hotspot upkeep on the stats thread: per-device usage accounting, usage-history
+     * publishing, auto-pause polling and the proxy / Wi-Fi Direct group watchdog.
+     */
+    private fun runHotspotMaintenance() {
+        if (!wifiDirectHotspotEnabled.get()) return
+        val nowMs = System.currentTimeMillis()
+        standaloneProxyServer?.takeIf { it.isRunning }?.let { recordHotspotUsage(it, nowMs) }
+        publishUsageHistoryIfChanged()
+        if (statsTickCount % AUTO_PAUSE_POLL_TICKS == 0L) {
+            autoPauseMonitor?.poll()
+        }
+        if (statsTickCount % HOTSPOT_WATCHDOG_TICKS == 0L) {
+            runHotspotWatchdog(nowMs)
+        }
+    }
+
+    private fun recordHotspotUsage(proxy: StandaloneProxyServer, nowMs: Long) {
+        val store = usageStore ?: return
+        runCatching {
+            val deltas = synchronized(usageLock) { usageTracker.update(proxy.clientStats()) }
+            for (d in deltas) store.record(d.address, d.rxDelta, d.txDelta, nowMs)
+        }.onFailure { logW("usage accounting failed", it) }
+    }
+
+    private fun publishUsageHistoryIfChanged() {
+        val snapshot = usageStore?.flow?.value ?: return
+        if (snapshot === lastPublishedUsage) return
+        lastPublishedUsage = snapshot
+        val history = currentUsageHistory()
+        updateState { it.copy(usageHistory = history) }
+    }
+
+    /**
+     * Every [HOTSPOT_WATCHDOG_TICKS] s while the hotspot is on: restart the on-phone proxy if it
+     * stopped or its listening sockets no longer accept, and re-request the Wi-Fi Direct group
+     * (exponential backoff) if it disappeared.
+     */
+    private fun runHotspotWatchdog(nowMs: Long) {
+        if (!wifiDirectHotspotEnabled.get()) return
+        val proxy = standaloneProxyServer
+        val healthy = proxy != null && proxy.isRunning &&
+            probeLocalPort(proxy.boundHttpPort) && probeLocalPort(proxy.boundSocksPort)
+        if (!healthy && wifiDirectHotspotEnabled.get()) restartStandaloneProxy(proxy)
+
+        if (latestWifiDirectInfo.active) {
+            groupMissingChecks = 0
+            groupRetryBackoffMs = GROUP_RETRY_MIN_MS
+            nextGroupRetryMs = 0L
+            // Confirms the group still exists; reports inactive if the system removed it.
+            mainHandler.post { runCatching { wifiDirectController?.verifyGroup() } }
+            return
+        }
+        // Give a fresh createGroup time to report before treating the group as lost.
+        groupMissingChecks++
+        if (groupMissingChecks < 2 || nowMs < nextGroupRetryMs) return
+        logW("Wi-Fi Direct group missing; re-requesting (next backoff ${groupRetryBackoffMs / 1000}s)")
+        nextGroupRetryMs = nowMs + groupRetryBackoffMs
+        groupRetryBackoffMs = (groupRetryBackoffMs * 2).coerceAtMost(GROUP_RETRY_MAX_MS)
+        mainHandler.post {
+            if (wifiDirectHotspotEnabled.get()) {
+                runCatching { ensureWifiDirectGroupStarted() }.onFailure { logW("group re-request failed", it) }
             }
         }
     }
+
+    private fun restartStandaloneProxy(old: StandaloneProxyServer?) = synchronized(proxyLock) {
+        // Re-check under the lock: the hotspot may have been turned off meanwhile.
+        if (!wifiDirectHotspotEnabled.get() || standaloneProxyServer !== old) return@synchronized
+        proxyRestartCount++
+        logW("on-phone proxy not accepting; restarting (restart #$proxyRestartCount)")
+        runCatching { old?.stop() }
+        val proxy = old ?: buildStandaloneProxy()
+        standaloneProxyServer = proxy
+        runCatching { proxy.start() }
+            .onSuccess {
+                synchronized(usageLock) { usageTracker.reset() }
+                lastStandaloneRxBytes = 0L
+                lastStandaloneTxBytes = 0L
+            }
+            // Keep the instance; the next watchdog pass retries.
+            .onFailure { logW("proxy restart failed", it) }
+    }
+
+    /** True if something accepts TCP on 127.0.0.1:[port]. The probe connects and closes at once. */
+    private fun probeLocalPort(port: Int): Boolean = runCatching {
+        Socket().use { sock ->
+            sock.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 1_000)
+        }
+        true
+    }.getOrDefault(false)
+
 
     private fun readBatteryPct(): Int {
         return runCatching {
@@ -1972,63 +2309,40 @@ class TetherXService : VpnService() {
         }
     }
 
+    /** Immediate refresh, for state transitions. */
     private fun refreshForegroundNotification() {
         val state = _stateFlow.value
         if (!state.running) return
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, buildStatusNotification(state))
+            val content = NotificationBuilder.content(state)
+            synchronized(notificationLock) {
+                lastNotificationContent = content
+                lastNotificationPostMs = System.currentTimeMillis()
+            }
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(content))
         }
     }
 
-    private fun buildStatusNotification(state: ServiceState): Notification {
+    /** Ticker refresh for live speeds: at most once per second and only when the text changed. */
+    private fun maybeRefreshNotification() {
+        val state = _stateFlow.value
+        if (!state.running) return
+        val content = NotificationBuilder.content(state)
+        val now = System.currentTimeMillis()
+        synchronized(notificationLock) {
+            if (content == lastNotificationContent) return
+            if (now - lastNotificationPostMs < NOTIFICATION_MIN_INTERVAL_MS) return
+            lastNotificationContent = content
+            lastNotificationPostMs = now
+        }
+        runCatching { notificationManager.notify(NOTIFICATION_ID, buildNotification(content)) }
+    }
+
+    private fun buildNotification(content: NotificationContent): Notification {
         val openAppIntent = Intent().setClassName(this, MAIN_ACTIVITY_CLASS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        val openPending = PendingIntent.getActivity(
-            this,
-            0,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val stopIntent = Intent(this, TetherXService::class.java).setAction(ACTION_STOP)
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val transportBadge = when (state.transport.lowercase()) {
-            "adb" -> "ADB"
-            "aoa" -> "AOA"
-            else -> "Waiting"
-        }
-        val title = when {
-            state.vpnConsentRequired -> "TetherX ($transportBadge) — VPN approval needed"
-            state.connected -> "TetherX Connected ($transportBadge • ${state.mode})"
-            state.wifiDirectHotspotEnabled -> "TetherX Wi-Fi Direct (Phone Only)"
-            else -> "TetherX Listening (ADB)"
-        }
-        val text = when {
-            state.connected -> "Rx %.2f Mbps • Tx %.2f Mbps • RTT %.1f ms".format(state.rxMbps, state.txMbps, state.rttMs)
-            state.wifiDirectHotspotEnabled -> {
-                val ssidLabel = state.wifiDirectSsid.ifBlank { "Starting..." }
-                val hostLabel = state.wifiDirectHost.ifBlank { WifiDirectController.DEFAULT_OWNER_IP }
-                "$ssidLabel • Proxy $hostLabel:${state.wifiDirectHttpProxyPort} • ${state.wifiDirectClientCount} device(s)"
-            }
-            else -> "Ready on localabstract:tetherx"
-        }
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(openPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopPending)
-            .build()
+        return NotificationBuilder.build(this, CHANNEL_ID, content, openAppIntent)
     }
 
     private fun postVpnConsentNotification() {
@@ -2065,6 +2379,8 @@ class TetherXService : VpnService() {
         while (true) {
             val cur = _stateFlow.value
             val next = transform(cur)
+            // Nothing changed: don't publish (avoids needless UI recomposition each tick).
+            if (next == cur) return
             if (_stateFlow.compareAndSet(cur, next)) return
         }
     }
