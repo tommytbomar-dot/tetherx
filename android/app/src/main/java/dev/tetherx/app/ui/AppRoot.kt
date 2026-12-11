@@ -54,6 +54,7 @@ import dev.tetherx.app.net.SplitTunnelStore
 import dev.tetherx.app.service.ServiceState
 import dev.tetherx.app.ui.activity.ActivityScreen
 import dev.tetherx.app.ui.devices.DevicesScreen
+import dev.tetherx.app.ui.doctor.DoctorScreen
 import dev.tetherx.app.ui.home.HomeScreen
 import dev.tetherx.app.ui.settings.SettingsScreen
 import dev.tetherx.app.ui.settings.SettingsUi
@@ -78,6 +79,7 @@ fun AppRoot(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var splitTunnelOpen by rememberSaveable { mutableStateOf(false) }
+    var doctorOpen by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val tabStateHolder = rememberSaveableStateHolder()
@@ -93,9 +95,17 @@ fun AppRoot(
     }
     val openSplitTunnel = remember { { selectedTab = MainTab.SETTINGS; splitTunnelOpen = true } }
     val openDevices = remember { { selectedTab = MainTab.DEVICES } }
+    val openDoctor = remember { { doctorOpen = true } }
+    // 0 = tabs, 1 = split tunnel, 2 = Doctor.
+    val subPage = when {
+        splitTunnelOpen -> 1
+        doctorOpen -> 2
+        else -> 0
+    }
 
     BackHandler(enabled = splitTunnelOpen) { splitTunnelOpen = false }
-    BackHandler(enabled = !splitTunnelOpen && selectedTab != MainTab.HOME) { selectedTab = MainTab.HOME }
+    BackHandler(enabled = doctorOpen && !splitTunnelOpen) { doctorOpen = false }
+    BackHandler(enabled = subPage == 0 && selectedTab != MainTab.HOME) { selectedTab = MainTab.HOME }
 
     val embeddedInsets = ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
     val clientCount = state.wifiDirectClientCount
@@ -103,9 +113,9 @@ fun AppRoot(
 
     Box(Modifier.fillMaxSize()) {
         AnimatedContent(
-            targetState = splitTunnelOpen,
+            targetState = subPage,
             transitionSpec = {
-                if (targetState) {
+                if (targetState != 0) {
                     (slideInHorizontally(tween(300)) { it / 4 } + fadeIn(tween(300)))
                         .togetherWith(fadeOut(tween(150)))
                 } else {
@@ -113,8 +123,10 @@ fun AppRoot(
                 }
             },
             label = "subpage",
-        ) { open ->
-            if (open) {
+        ) { page ->
+            if (page == 2) {
+                DoctorScreen(actions = actions, onBack = { doctorOpen = false })
+            } else if (page == 1) {
                 SplitTunnelScreen(
                     store = splitTunnelStore,
                     serviceRunning = state.running,
@@ -180,6 +192,7 @@ fun AppRoot(
                                     onOpenDevices = openDevices,
                                     onOpenSplitTunnel = openSplitTunnel,
                                     contentWindowInsets = embeddedInsets,
+                                    onOpenDoctor = openDoctor,
                                 )
                                 MainTab.DEVICES -> DevicesScreen(state, actions, Modifier.fillMaxSize())
                                 MainTab.ACTIVITY -> ActivityScreen(state, Modifier.fillMaxSize())
@@ -189,6 +202,7 @@ fun AppRoot(
                                     actions = actions,
                                     onOpenSplitTunnel = openSplitTunnel,
                                     contentWindowInsets = embeddedInsets,
+                                    onOpenDoctor = openDoctor,
                                 )
                             }
                         }
@@ -202,7 +216,7 @@ fun AppRoot(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (splitTunnelOpen) 72.dp else 80.dp),
+                .padding(bottom = if (subPage != 0) 72.dp else 80.dp),
         )
     }
 }

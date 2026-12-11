@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Cable
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.Usb
@@ -118,6 +119,7 @@ fun HomeScreen(
     onOpenSplitTunnel: () -> Unit,
     contentWindowInsets: WindowInsets,
     modifier: Modifier = Modifier,
+    onOpenDoctor: () -> Unit = {},
 ) {
     val reducedMotion = rememberReducedMotion()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -237,6 +239,7 @@ fun HomeScreen(
                     clientCount = hotspot.clientCount,
                     onSplit = onOpenSplitTunnel,
                     onDevices = onOpenDevices,
+                    onDoctor = onOpenDoctor,
                 )
             }
             item(key = "wireless") {
@@ -453,8 +456,21 @@ private fun ReadinessRow(icon: ImageVector, title: String, subtitle: String, act
 }
 
 @Composable
-private fun QuickChips(splitSummary: String, clientCount: Int, onSplit: () -> Unit, onDevices: () -> Unit) {
+private fun QuickChips(
+    splitSummary: String,
+    clientCount: Int,
+    onSplit: () -> Unit,
+    onDevices: () -> Unit,
+    onDoctor: () -> Unit,
+) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+        item(key = "doctor") {
+            AssistChip(
+                onClick = onDoctor,
+                label = { Text("Run Doctor") },
+                leadingIcon = { Icon(Icons.Rounded.HealthAndSafety, null, Modifier.size(AssistChipDefaults.IconSize)) },
+            )
+        }
         item(key = "split") {
             AssistChip(
                 onClick = onSplit,

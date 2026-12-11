@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Notifications
@@ -109,6 +110,7 @@ fun SettingsScreen(
     onOpenSplitTunnel: () -> Unit,
     contentWindowInsets: WindowInsets,
     modifier: Modifier = Modifier,
+    onOpenDoctor: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -182,6 +184,23 @@ fun SettingsScreen(
                                 subtitle = ui.splitSummary,
                                 trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
                                 onClick = onOpenSplitTunnel,
+                            )
+                        },
+                    ),
+                )
+            }
+
+            item(key = "h-help") { SectionHeader("Troubleshooting") }
+            item(key = "g-help") {
+                GroupedCard(
+                    rows = listOf(
+                        {
+                            SettingRow(
+                                icon = Icons.Rounded.HealthAndSafety,
+                                title = "Doctor",
+                                subtitle = "Check each step of the connection, fix problems, share a report",
+                                trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                                onClick = onOpenDoctor,
                             )
                         },
                     ),

@@ -37,6 +37,9 @@ import dev.tetherx.app.data.DailyUsage
 import dev.tetherx.app.data.DeviceProfileStore
 import dev.tetherx.app.data.FileUsageHistoryStore
 import dev.tetherx.app.data.JsonDeviceProfileStore
+import dev.tetherx.app.diag.DiagLog
+import dev.tetherx.app.diag.DiagnosticsHub
+import dev.tetherx.app.diag.SelfHealSupervisor
 import dev.tetherx.app.net.AndroidOutboundNetwork
 import dev.tetherx.app.net.ClientPolicy
 import dev.tetherx.app.net.ForwardProxyEngine
@@ -194,8 +197,6 @@ class TetherXService : VpnService() {
         private const val AUTO_PAUSE_POLL_TICKS = 5L
         private const val NOTIFICATION_MIN_INTERVAL_MS = 1_000L
         private const val USAGE_HISTORY_DAYS = 30
-        private const val GROUP_RETRY_MIN_MS = 10_000L
-        private const val GROUP_RETRY_MAX_MS = 5 * 60_000L
 
         /**
          * True after the user pressed "Stop sharing" (notification, tile or app) until something
@@ -709,9 +710,26 @@ class TetherXService : VpnService() {
 
     private val proxyLock = Any()
     private var proxyRestartCount = 0
-    private var groupMissingChecks = 0
-    private var groupRetryBackoffMs = GROUP_RETRY_MIN_MS
-    private var nextGroupRetryMs = 0L
+
+    /** Sole owner of automatic repairs; it can only reach the hotspot proxy and Wi-Fi Direct group. */
+    private val selfHeal = SelfHealSupervisor(object : SelfHealSupervisor.Target {
+        override fun hotspotEnabled() = wifiDirectHotspotEnabled.get()
+        override fun proxyHealthy() = standaloneProxyServer.let { p ->
+            p != null && p.isRunning && probeLocalPort(p.boundHttpPort) && probeLocalPort(p.boundSocksPort)
+        }
+        override fun restartProxy() = restartStandaloneProxy(standaloneProxyServer)
+        override fun groupActive() = latestWifiDirectInfo.active
+        override fun recreateGroup() {
+            mainHandler.post {
+                if (wifiDirectHotspotEnabled.get()) {
+                    runCatching { ensureWifiDirectGroupStarted() }.onFailure { logW("group re-request failed", it) }
+                }
+            }
+        }
+        override fun verifyGroup() {
+            mainHandler.post { runCatching { wifiDirectController?.verifyGroup() } }
+        }
+    })
 
     private val notificationLock = Any()
     private var lastNotificationContent: NotificationContent? = null
@@ -776,6 +794,7 @@ class TetherXService : VpnService() {
         autoPauseMonitor = AutoPauseMonitor(this) { reason -> onAutoPauseChanged(reason) }
         initAoaTransport()
         registerPhysicalNetworkRequest()
+        DiagnosticsHub.attachService(this, selfHeal)
         startStatsTicker()
     }
 
@@ -1060,10 +1079,12 @@ class TetherXService : VpnService() {
 
     private fun logI(msg: String) {
         runCatching { android.util.Log.i(TAG, msg) }
+        DiagLog.record('I', TAG, msg)
     }
 
     private fun logW(msg: String, t: Throwable? = null) {
         runCatching { android.util.Log.w(TAG, msg, t) }
+        DiagLog.record('W', TAG, msg, t)
     }
 
     override fun onRevoke() {
@@ -1088,6 +1109,7 @@ class TetherXService : VpnService() {
 
     override fun onDestroy() {
         activeInstance.compareAndSet(this, null)
+        DiagnosticsHub.detachService(selfHeal)
         runCatching { usageStore?.flush() }
         runCatching { splitTunnelStore.unregisterChangeListener(prefListener) }
         stopStatsTicker()
@@ -1303,9 +1325,7 @@ class TetherXService : VpnService() {
         ensureWifiDirectGroupStarted()
 
         resetPauseState()
-        groupMissingChecks = 0
-        groupRetryBackoffMs = GROUP_RETRY_MIN_MS
-        nextGroupRetryMs = 0L
+        selfHeal.reset()
         synchronized(usageLock) { usageTracker.reset() }
 
         val proxy = standaloneProxyServer ?: buildStandaloneProxy().also { standaloneProxyServer = it }
@@ -2091,6 +2111,7 @@ class TetherXService : VpnService() {
             }
             runCatching { runHotspotMaintenance() }.onFailure { logW("hotspot maintenance failed", it) }
             runCatching { maybeRefreshNotification() }.onFailure { logW("notification refresh failed", it) }
+            runCatching { DiagnosticsHub.onServiceTick() } // heartbeat; 30 s thread check + exit-state summary
         }, 1_000L, 1_000L, TimeUnit.MILLISECONDS)
     }
 
@@ -2210,36 +2231,12 @@ class TetherXService : VpnService() {
     }
 
     /**
-     * Every [HOTSPOT_WATCHDOG_TICKS] s while the hotspot is on: restart the on-phone proxy if it
-     * stopped or its listening sockets no longer accept, and re-request the Wi-Fi Direct group
-     * (exponential backoff) if it disappeared.
+     * Every [HOTSPOT_WATCHDOG_TICKS] s while the hotspot is on: [selfHeal] restarts the on-phone
+     * proxy if its listeners stopped accepting and re-requests a vanished Wi-Fi Direct group,
+     * with capped backoff + jitter, a global restart budget and debounced network events.
      */
     private fun runHotspotWatchdog(nowMs: Long) {
-        if (!wifiDirectHotspotEnabled.get()) return
-        val proxy = standaloneProxyServer
-        val healthy = proxy != null && proxy.isRunning &&
-            probeLocalPort(proxy.boundHttpPort) && probeLocalPort(proxy.boundSocksPort)
-        if (!healthy && wifiDirectHotspotEnabled.get()) restartStandaloneProxy(proxy)
-
-        if (latestWifiDirectInfo.active) {
-            groupMissingChecks = 0
-            groupRetryBackoffMs = GROUP_RETRY_MIN_MS
-            nextGroupRetryMs = 0L
-            // Confirms the group still exists; reports inactive if the system removed it.
-            mainHandler.post { runCatching { wifiDirectController?.verifyGroup() } }
-            return
-        }
-        // Give a fresh createGroup time to report before treating the group as lost.
-        groupMissingChecks++
-        if (groupMissingChecks < 2 || nowMs < nextGroupRetryMs) return
-        logW("Wi-Fi Direct group missing; re-requesting (next backoff ${groupRetryBackoffMs / 1000}s)")
-        nextGroupRetryMs = nowMs + groupRetryBackoffMs
-        groupRetryBackoffMs = (groupRetryBackoffMs * 2).coerceAtMost(GROUP_RETRY_MAX_MS)
-        mainHandler.post {
-            if (wifiDirectHotspotEnabled.get()) {
-                runCatching { ensureWifiDirectGroupStarted() }.onFailure { logW("group re-request failed", it) }
-            }
-        }
+        selfHeal.onTick(nowMs)
     }
 
     private fun restartStandaloneProxy(old: StandaloneProxyServer?) = synchronized(proxyLock) {
