@@ -2,6 +2,7 @@
 # Make the TetherX system daemon start by itself at boot (before anyone logs in).
 #
 #   sudo sh scripts/enable-boot.sh
+#   pkexec sh scripts/enable-boot.sh     (password pop-up instead of a terminal prompt)
 #
 # Does NOT stop or restart a running daemon: changes apply from the next boot (or the next
 # `systemctl restart tetherx`). Safe to run more than once.
@@ -15,12 +16,16 @@
 set -eu
 
 if [ "$(id -u)" -ne 0 ]; then
-    echo "Run with sudo: sudo sh $0" >&2
+    echo "Run with sudo (sudo sh $0) or pkexec (pkexec sh $0)" >&2
     exit 1
 fi
 OWNER="${SUDO_USER:-}"
+# pkexec (graphical password prompt) sets PKEXEC_UID instead of SUDO_USER.
+if [ -z "$OWNER" ] && [ -n "${PKEXEC_UID:-}" ]; then
+    OWNER=$(getent passwd "$PKEXEC_UID" | cut -d: -f1)
+fi
 if [ -z "$OWNER" ] || [ "$OWNER" = root ]; then
-    echo "Run it with sudo from your own account (so your ADB key can be found)." >&2
+    echo "Run it with sudo or pkexec from your own account (so your ADB key can be found)." >&2
     exit 1
 fi
 OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6)
