@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Window theme. Compose draws all UI; this sets the pre-Compose window (no white/black flash
+        on launch) and transparent edge-to-edge bars. Day/night via values-night.
+        The project has no MaterialComponents dependency (Theme.Material3.* lives there), so this
+        uses the platform Material theme; Compose's Material3 theme takes over once content is set.
+    -->
+    <style name="Theme.TetherX" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/tx_window_background</item>
+        <item name="android:colorPrimary">@color/tx_accent</item>
+        <item name="android:colorAccent">@color/tx_accent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

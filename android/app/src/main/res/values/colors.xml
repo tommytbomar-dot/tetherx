@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tx_seed">#FF0E9BB5</color>
+    <color name="tx_primary_light">#FF006879</color>
+    <color name="tx_primary_dark">#FF5AD5F0</color>
+    <color name="tx_surface_light">#FFF5FAFC</color>
+    <color name="tx_surface_dark">#FF0E1416</color>
+    <color name="tx_window_background">@color/tx_surface_light</color>
+    <color name="tx_accent">@color/tx_primary_light</color>
+</resources>

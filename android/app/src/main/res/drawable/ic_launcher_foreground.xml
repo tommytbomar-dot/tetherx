@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TetherX mark: four linked device nodes crossing at a hub (an "X" tether). Within the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Links -->
+    <path
+        android:pathData="M38,38L70,70M70,38L38,70"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="7"
+        android:strokeLineCap="round" />
+    <!-- Device nodes -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,36m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0M72,36m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0M36,72m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0M72,72m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+    <!-- Hub -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,54m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
+    <path
+        android:fillColor="#0E9BB5"
+        android:pathData="M54,54m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+</vector>
