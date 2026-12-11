@@ -21,6 +21,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -67,13 +68,32 @@ class StandaloneProxyServer(
     private val maxConnectionsPerClient: Int = DEFAULT_MAX_CONNECTIONS_PER_CLIENT,
     /** Simultaneous client connections allowed in total. */
     private val maxConnectionsTotal: Int = DEFAULT_MAX_CONNECTIONS_TOTAL,
+    /**
+     * Where guests may connect (SSRF guard), checked on resolved addresses for HTTP, CONNECT,
+     * SOCKS CONNECT and every SOCKS UDP datagram. On by default; see [DestinationGuard] for the
+     * `enabled` toggle and the `allowLocalNetworkDestinations` escape hatch.
+     */
+    private val destinationGuard: DestinationGuard = DestinationGuard(),
+    /**
+     * Which local address an accepted client must have reached us on: the Wi-Fi Direct group
+     * owner address or loopback, so a 192.168.49.x stranger on another network can't get in.
+     */
+    private val localAddressFilter: (InetAddress) -> Boolean = ::isAllowedLocalAddress,
+    /** Upstream socket for SOCKS UDP relays (bound to the outbound network after creation). */
+    private val datagramSocketFactory: () -> DatagramSocket = { DatagramSocket() },
 ) {
     companion object {
         const val DEFAULT_HTTP_PORT = 8282
         const val DEFAULT_SOCKS_PORT = 1081
         const val DEFAULT_PAC_HOST = "192.168.49.1"
-        const val DEFAULT_MAX_CONNECTIONS_PER_CLIENT = 256
-        const val DEFAULT_MAX_CONNECTIONS_TOTAL = 1024
+        /**
+         * Connection caps. Each connection holds up to 3 pool threads (handler + reverse copy, or
+         * UDP control + 2 pumps), so 256 total means at most 776 proxy threads (256 KiB stacks).
+         * Browsers open at most ~32 connections to one proxy, so 128 per device is plenty and
+         * keeps one device from taking every slot.
+         */
+        const val DEFAULT_MAX_CONNECTIONS_PER_CLIENT = 128
+        const val DEFAULT_MAX_CONNECTIONS_TOTAL = 256
 
         /** Time a client gets to send its request line/headers or SOCKS handshake. */
         internal const val HANDSHAKE_TIMEOUT_MS = 15_000
@@ -180,11 +200,35 @@ class StandaloneProxyServer(
                 (v4[1].toInt() and 0xFF) == 168 &&
                 (v4[2].toInt() and 0xFF) == 49
         }
-        private const val CONNECT_TIMEOUT_MS = 10_000
-        private const val BUFFER_SIZE = 64 * 1024
+        /** Client must have reached us on the group owner address or loopback (IPv4-mapped too). */
+        fun isAllowedLocalAddress(local: InetAddress): Boolean {
+            if (local.isLoopbackAddress) return true
+            val v4 = DestinationGuard.canonical(local)
+            return v4 is Inet4Address && v4.hostAddress == DEFAULT_PAC_HOST
+        }
 
-        // Reused per pool thread so each connection doesn't allocate a 64 KB large object.
+        private const val CONNECT_TIMEOUT_MS = 10_000
+
+        // 8 KiB stays under ART's 12 KB large-object threshold, like ForwardProxyEngine's reads.
+        internal const val BUFFER_SIZE = 8 * 1024
+
+        /** Explicit small stacks: relay threads keep their buffers on the heap. */
+        internal const val THREAD_STACK_BYTES = 256L * 1024L
+
+        // Reused per pool thread so each connection doesn't allocate its own copy buffer.
         private val copyBuffer = ThreadLocal.withInitial { ByteArray(BUFFER_SIZE) }
+
+        // One 64 KiB datagram buffer per pump thread, allocated once (any UDP datagram fits).
+        private val udpBuffer = ThreadLocal.withInitial { ByteArray(UDP_BUFFER_SIZE) }
+
+        private fun daemonFactory(name: String): ThreadFactory {
+            val counter = AtomicInteger(1)
+            return ThreadFactory { runnable ->
+                Thread(null, runnable, "$name-${counter.getAndIncrement()}", THREAD_STACK_BYTES).apply {
+                    isDaemon = true
+                }
+            }
+        }
         private const val MAX_HEADER_BYTES = 64 * 1024
         private val HOP_OR_PROXY_HEADERS = setOf(
             "proxy-connection",
@@ -286,11 +330,13 @@ class StandaloneProxyServer(
         // throws RejectedExecutionException, which every caller handles by closing.
         val pool = ThreadPoolExecutor(
             0, maxConnectionsTotal * 3 + 8, 60L, TimeUnit.SECONDS, SynchronousQueue(),
-        ) { runnable -> Thread(runnable, "tx-standalone-proxy").apply { isDaemon = true } }
+            daemonFactory("tx-standalone-proxy"),
+        )
         // Tiny pool that answers over-limit clients (503 / SOCKS 0x01) off the accept thread.
         val rejecter = ThreadPoolExecutor(
             2, 2, 30L, TimeUnit.SECONDS, ArrayBlockingQueue(64),
-        ) { runnable -> Thread(runnable, "tx-standalone-proxy-busy").apply { isDaemon = true } }
+            daemonFactory("tx-standalone-proxy-busy"),
+        )
         rejecter.allowCoreThreadTimeOut(true)
         httpServerSocket = httpSrv
         socksServerSocket = socksSrv
@@ -337,7 +383,10 @@ class StandaloneProxyServer(
                 break
             }
             val remote = client.inetAddress
-            if (remote == null || !clientFilter(remote)) {
+            val local = client.localAddress
+            if (remote == null || !clientFilter(remote) ||
+                local == null || !runCatching { localAddressFilter(local) }.getOrDefault(false)
+            ) {
                 runCatching { client.close() }
                 continue
             }
@@ -508,10 +557,16 @@ class StandaloneProxyServer(
                 writeHttpError(rawOut, 503, "Service Unavailable")
                 return
             }
-            val upstream = connectViaOutbound(host, port, connectOutbound)
-            if (upstream == null) {
-                writeHttpError(rawOut, 502, "Bad Gateway")
-                return
+            val upstream = when (val result = connectViaOutbound(host, port, connectOutbound)) {
+                is Upstream.Connected -> result.socket
+                Upstream.Refused -> {
+                    writeHttpError(rawOut, 403, "Forbidden")
+                    return
+                }
+                Upstream.Failed -> {
+                    writeHttpError(rawOut, 502, "Bad Gateway")
+                    return
+                }
             }
             activeSockets.add(upstream)
             try {
@@ -525,7 +580,7 @@ class StandaloneProxyServer(
             return
         }
 
-        val cleanPath = target.substringBefore('?')
+        val cleanPath = localPagePath(target, headers)
         if (method == "GET" && (cleanPath == "/proxy.pac" || cleanPath == "/wpad.dat")) {
             val pacBody = buildPacScript(pacHostProvider().ifBlank { DEFAULT_PAC_HOST }, boundHttpPort, boundSocksPort)
             writeHttpResponse(
@@ -563,10 +618,16 @@ class StandaloneProxyServer(
             writeHttpError(rawOut, 503, "Service Unavailable")
             return
         }
-        val upstream = connectViaOutbound(host, port, outbound)
-        if (upstream == null) {
-            writeHttpError(rawOut, 502, "Bad Gateway")
-            return
+        val upstream = when (val result = connectViaOutbound(host, port, outbound)) {
+            is Upstream.Connected -> result.socket
+            Upstream.Refused -> {
+                writeHttpError(rawOut, 403, "Forbidden")
+                return
+            }
+            Upstream.Failed -> {
+                writeHttpError(rawOut, 502, "Bad Gateway")
+                return
+            }
         }
 
         activeSockets.add(upstream)
@@ -681,10 +742,16 @@ class StandaloneProxyServer(
             sendSocksReply(rawOut, 0x03) // Network unreachable
             return
         }
-        val upstream = connectViaOutbound(host, port, outbound)
-        if (upstream == null) {
-            sendSocksReply(rawOut, 0x05) // Connection refused / unreachable
-            return
+        val upstream = when (val result = connectViaOutbound(host, port, outbound)) {
+            is Upstream.Connected -> result.socket
+            Upstream.Refused -> {
+                sendSocksReply(rawOut, 0x02) // Connection not allowed by ruleset
+                return
+            }
+            Upstream.Failed -> {
+                sendSocksReply(rawOut, 0x05) // Connection refused / unreachable
+                return
+            }
         }
 
         activeSockets.add(upstream)
@@ -723,7 +790,7 @@ class StandaloneProxyServer(
             return
         }
         val upstream = try {
-            DatagramSocket().also { outbound.bindSocket(it) }
+            datagramSocketFactory().also { outbound.bindSocket(it) }
         } catch (_: Throwable) {
             runCatching { relay.close() }
             sendSocksReply(rawOut, 0x01)
@@ -757,7 +824,7 @@ class StandaloneProxyServer(
             try {
             // Client -> internet.
             pool.execute {
-                val buf = ByteArray(UDP_BUFFER_SIZE)
+                val buf = udpBuffer.get()!!
                 while (!relay.isClosed) {
                     val pkt = DatagramPacket(buf, buf.size)
                     try {
@@ -777,14 +844,16 @@ class StandaloneProxyServer(
                         val rate = runCatching { policy.bytesPerSecondLimit(clientKey) }.getOrDefault(0L)
                         if (!rateLimiter.tryAcquire(clientKey, true, pkt.length - parsed.headerLength, rate)) continue
                     }
+                    // SSRF guard on the resolved address; the one checked is the one sent to.
                     val target = if (parsed.host != null) {
                         resolved[parsed.host] ?: runCatching {
                             outbound.resolveAllByName(parsed.host)
+                                .filter { destinationGuard.isAllowed(it) }
                                 .sortedBy { if (it is Inet4Address) 0 else 1 }
                                 .firstOrNull()
                         }.getOrNull()?.also { resolved[parsed.host] = it }
                     } else {
-                        parsed.address
+                        parsed.address?.takeIf { destinationGuard.isAllowed(it) }
                     } ?: continue
                     val len = pkt.length - parsed.headerLength
                     runCatching {
@@ -796,7 +865,7 @@ class StandaloneProxyServer(
             }
             // Internet -> client.
             pool.execute {
-                val buf = ByteArray(UDP_BUFFER_SIZE)
+                val buf = udpBuffer.get()!!
                 while (!upstream.isClosed) {
                     val pkt = DatagramPacket(buf, buf.size)
                     try {
@@ -838,15 +907,28 @@ class StandaloneProxyServer(
         }
     }
 
+    private sealed class Upstream {
+        class Connected(val socket: Socket) : Upstream()
+        /** Every resolved address is one guests may not reach ([DestinationGuard]). */
+        object Refused : Upstream()
+        object Failed : Upstream()
+    }
+
+    /**
+     * Resolves [host] once, drops addresses the [destinationGuard] refuses, and connects to one
+     * of the remaining [InetAddress] objects directly (no second lookup to rebind).
+     */
     private fun connectViaOutbound(
         host: String,
         port: Int,
         outbound: OutboundNetwork? = outboundNetworkProvider(),
-    ): Socket? {
-        if (outbound == null) return null
-        val addrs = runCatching { outbound.resolveAllByName(host) }.getOrNull() ?: return null
-        if (addrs.isEmpty()) return null
-        val ordered = addrs.sortedBy { if (it is Inet4Address) 0 else 1 }
+    ): Upstream {
+        if (outbound == null) return Upstream.Failed
+        val addrs = runCatching { outbound.resolveAllByName(host) }.getOrNull() ?: return Upstream.Failed
+        if (addrs.isEmpty()) return Upstream.Failed
+        val allowed = addrs.filter { destinationGuard.isAllowed(it) }
+        if (allowed.isEmpty()) return Upstream.Refused
+        val ordered = allowed.sortedBy { if (it is Inet4Address) 0 else 1 }
 
         for (addr in ordered) {
             val sock = socketFactory()
@@ -854,12 +936,12 @@ class StandaloneProxyServer(
                 outbound.bindSocket(sock)
                 sock.connect(InetSocketAddress(addr, port), CONNECT_TIMEOUT_MS)
                 sock.tcpNoDelay = true
-                return sock
+                return Upstream.Connected(sock)
             } catch (_: Throwable) {
                 runCatching { sock.close() }
             }
         }
-        return null
+        return Upstream.Failed
     }
 
     private fun relayBidirectional(client: Socket, upstream: Socket, closeOnDownstreamEof: Boolean = false) {
@@ -1065,6 +1147,24 @@ class StandaloneProxyServer(
         val (host, port) = parseHostPort(hostHeader, defaultPort = 80) ?: return null
         val path = if (target.startsWith("/")) target else "/$target"
         return Triple(host, port, path)
+    }
+
+    /**
+     * Path of a request for one of the phone's own pages (setup page, PAC): origin-form
+     * (`GET /proxy.pac`), or absolute-form aimed at this proxy, which is what a guest that already
+     * uses the proxy sends for `http://192.168.49.1:8282/`. Those are served here, never
+     * forwarded (the destination guard would refuse the phone's own address). Otherwise the
+     * target minus its query, which matches no local page for absolute-form requests.
+     */
+    private fun localPagePath(target: String, headers: List<Pair<String, String>>): String {
+        val plain = target.substringBefore('?')
+        if (!target.startsWith("http://", ignoreCase = true)) return plain
+        val (host, port, path) = parseHttpProxyTarget(target, headers) ?: return plain
+        val self = port == boundHttpPort && (
+            host == DEFAULT_PAC_HOST || host == "127.0.0.1" ||
+                host.equals("localhost", ignoreCase = true) || host == pacHostProvider()
+            )
+        return if (self) path.substringBefore('?') else plain
     }
 
     private fun formatHostHeader(host: String): String =

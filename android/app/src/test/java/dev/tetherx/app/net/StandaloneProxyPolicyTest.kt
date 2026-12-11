@@ -91,6 +91,8 @@ class StandaloneProxyPolicyTest {
             policyProvider = { policy },
             maxConnectionsPerClient = perClient,
             maxConnectionsTotal = total,
+            // These tests relay to a loopback origin, which the SSRF guard refuses by design.
+            destinationGuard = DestinationGuard.DISABLED,
         ).also { it.start(); proxy = it }
 
     private fun readHead(input: InputStream): String {

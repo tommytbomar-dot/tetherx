@@ -79,6 +79,8 @@ class StandaloneProxyServerTest {
             pacHostProvider = { "192.168.49.1" },
             mobileUserAgentProvider = { "TestMobileUA/1.0" },
             clientFilter = filter,
+            // These tests relay to a loopback origin, which the SSRF guard refuses by design.
+            destinationGuard = DestinationGuard.DISABLED,
         ).also { it.start(); proxy = it }
 
     private fun readHead(input: InputStream): String {

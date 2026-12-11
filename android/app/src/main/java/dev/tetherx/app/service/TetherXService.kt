@@ -29,7 +29,6 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.system.OsConstants
-import android.webkit.WebSettings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -39,6 +38,7 @@ import dev.tetherx.app.data.FileUsageHistoryStore
 import dev.tetherx.app.data.JsonDeviceProfileStore
 import dev.tetherx.app.net.AndroidOutboundNetwork
 import dev.tetherx.app.net.ClientPolicy
+import dev.tetherx.app.net.DestinationGuard
 import dev.tetherx.app.net.ForwardProxyEngine
 import dev.tetherx.app.net.SessionEngineFrameSink
 import dev.tetherx.app.net.SplitTunnelMode
@@ -184,7 +184,6 @@ class TetherXService : VpnService() {
 
         const val ACTION_START = "dev.tetherx.app.action.START"
         private const val HOTSPOT_PREFS = "tetherx_hotspot"
-        private const val PREF_USER_AGENT = "webview_user_agent"
         private const val PREF_WIFI_DIRECT_ON = "wifi_direct_on"
         /** Set by ACTION_STOP ("Stop sharing"); cleared by any explicit start action. */
         private const val PREF_USER_STOPPED = "user_stopped"
@@ -599,36 +598,21 @@ class TetherXService : VpnService() {
     private val physicalNetworkType = AtomicReference("")
     private val networkCallbackRegistered = AtomicBoolean(false)
     private val cachedUserAgent = AtomicReference<String?>(null)
-    private val userAgentLookupPosted = AtomicBoolean(false)
 
     /**
-     * Never blocks. WebSettings.getDefaultUserAgent() called off the main thread posts to the
-     * main thread and waits; callers here hold sessionLock, and the main thread can be waiting
-     * for that lock in onStartCommand -> deadlock/ANR (seen on device). So: return the cached
-     * value (memory, then prefs) or a built-in fallback immediately, and resolve the real
-     * WebView UA once on the main thread, lock-free.
+     * Built-in mobile User-Agent from Build fields; never touches WebView. Pure and non-blocking,
+     * so it is safe under sessionLock. WebSettings.getDefaultUserAgent() initializes WebView on
+     * the main thread (and blocks callers off it): called under sessionLock it deadlocked the
+     * service, and Google now calls UA-fetch workarounds unsupported. A proxy needs a plausible
+     * mobile UA, not WebView's exact one. Any UA a previous version saved in prefs is ignored.
      */
     private fun resolveDefaultUserAgent(): String {
         cachedUserAgent.get()?.let { return it }
-        val saved = runCatching { hotspotPrefs().getString(PREF_USER_AGENT, null) }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
-        if (saved != null) {
-            cachedUserAgent.compareAndSet(null, saved)
-        }
-        if (userAgentLookupPosted.compareAndSet(false, true)) {
-            mainHandler.post {
-                val ua = runCatching { WebSettings.getDefaultUserAgent(applicationContext) }
-                    .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                if (ua != null) {
-                    cachedUserAgent.set(ua)
-                    runCatching { hotspotPrefs().edit().putString(PREF_USER_AGENT, ua).apply() }
-                }
-            }
-        }
-        return cachedUserAgent.get() ?: fallbackUserAgent()
+        cachedUserAgent.compareAndSet(null, builtInUserAgent())
+        return cachedUserAgent.get() ?: builtInUserAgent()
     }
 
-    private fun fallbackUserAgent(): String {
+    private fun builtInUserAgent(): String {
         val ver = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "16"
         val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         return "Mozilla/5.0 (Linux; Android $ver; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
@@ -1288,6 +1272,9 @@ class TetherXService : VpnService() {
                 (addr.isLoopbackAddress || !isHotspotPaused())
         },
         policyProvider = { hotspotPolicy },
+        // Guests can't reach the phone itself, other guests or private LANs. Escape hatch (code
+        // only): DestinationGuard(allowLocalNetworkDestinations = true); enabled = false turns it off.
+        destinationGuard = DestinationGuard(),
     )
 
     private fun startWifiDirectHotspot() {
