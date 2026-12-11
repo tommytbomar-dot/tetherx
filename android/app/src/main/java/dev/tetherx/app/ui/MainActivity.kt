@@ -241,10 +241,14 @@ class MainActivity : ComponentActivity(), TetherXActions {
             attachAoaAccessoryToService(accessory)
             return
         }
+        val explicitAutoStart = intent?.getBooleanExtra(EXTRA_AUTO_START, false) == true
+        // After "Stop Sharing", simply reopening the app must not start sharing again.
+        // An explicit auto_start request still does.
+        val userStopped = !explicitAutoStart && TetherXService.wasStoppedByUser(this)
         if (shouldAutoStartForIntent(
                 action = intent?.action,
-                hasAutoStartExtra = intent?.getBooleanExtra(EXTRA_AUTO_START, false) == true,
-                allowAutoStart = allowAutoStart,
+                hasAutoStartExtra = explicitAutoStart,
+                allowAutoStart = allowAutoStart && !userStopped,
                 isColdLaunch = isColdLaunch,
                 serviceRunning = TetherXService.stateFlow.value.running,
             )
