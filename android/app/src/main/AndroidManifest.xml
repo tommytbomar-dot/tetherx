@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        hev-socks5-tunnel AAR (client mode) declares minSdk 29. The app keeps its lower minSdk;
+        client mode is gated at runtime on API 29+ and never loads the native library below it.
+    -->
+    <uses-sdk tools:overrideLibrary="hev.socks5.tunnel" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -26,6 +33,13 @@
 
     <uses-feature
         android:name="android.hardware.usb.accessory"
+        android:required="false" />
+    <!-- Installable on Android TV / Google TV / Fire TV (client mode). -->
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
         android:required="false" />
 
     <application
@@ -98,6 +112,39 @@
                 android:name="android.service.quicksettings.ACTIVE_TILE"
                 android:value="false" />
         </service>
+
+        <!-- Client mode: this device uses another phone's TetherX SOCKS5 server (API 29+). -->
+        <activity
+            android:name=".ui.client.ClientActivity"
+            android:enabled="@bool/client_mode_supported"
+            android:exported="false"
+            android:label="TetherX client"
+            android:launchMode="singleTop" />
+
+        <activity
+            android:name=".ui.client.TvClientActivity"
+            android:banner="@drawable/tv_banner"
+            android:exported="true"
+            android:label="TetherX"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.TetherX.Tv">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            No android.net.VpnService intent filter on purpose: the system binds it by explicit
+            component, and always-on VPN keeps resolving to TetherXService.
+        -->
+        <service
+            android:name=".client.ClientVpnService"
+            android:enabled="@bool/client_mode_supported"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":client" />
 
         <receiver
             android:name=".service.BootReceiver"

@@ -58,6 +58,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.google.zxing:core:3.5.3")
 
+    // hev-socks5-tunnel 2.21.0 prebuilt AAR (MIT; bundles lwIP, BSD-3). Client mode only
+    // (dev.tetherx.app.client.ClientVpnService, process :client, API 29+). Pinned local file.
+    // URL: https://github.com/heiher/hev-socks5-tunnel/releases/download/2.21.0/hev-socks5-tunnel.aar
+    // SHA-256: 1bbdf035cf1185bcff63a3c8396b4949cff8cf385023d3f4d16dff786902ad34
+    // See libs/README.md before replacing it.
+    implementation(files("libs/hev-socks5-tunnel.aar"))
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 
