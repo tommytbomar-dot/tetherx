@@ -2227,9 +2227,14 @@ class TetherXService : VpnService() {
         standaloneProxyServer = proxy
         runCatching { proxy.start() }
             .onSuccess {
-                synchronized(usageLock) { usageTracker.reset() }
-                lastStandaloneRxBytes = 0L
-                lastStandaloneTxBytes = 0L
+                // A reused instance keeps its cumulative counters across stop()/start(), so the
+                // baselines stay valid; resetting them would re-count all bytes (usage history,
+                // daily caps) and spike the speed graph. Only a fresh instance starts from zero.
+                if (old == null) {
+                    synchronized(usageLock) { usageTracker.reset() }
+                    lastStandaloneRxBytes = 0L
+                    lastStandaloneTxBytes = 0L
+                }
             }
             // Keep the instance; the next watchdog pass retries.
             .onFailure { logW("proxy restart failed", it) }
