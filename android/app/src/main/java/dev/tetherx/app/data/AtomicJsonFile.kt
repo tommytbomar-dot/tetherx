@@ -17,14 +17,20 @@ internal class AtomicJsonFile(val file: File) {
         null
     }
 
+    // Writers for the same file are serialized (one shared `.tmp`): without this, two threads
+    // flushing at once could rename each other's temp file and then delete the real file.
     fun write(text: String): Boolean = runCatching {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(text, Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            // Some filesystems refuse rename-over; fall back to delete + rename.
-            file.delete()
-            if (!tmp.renameTo(file)) error("rename failed")
+        synchronized(lockFor(file)) {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                // Some filesystems refuse rename-over; fall back to delete + rename, but never
+                // delete the target unless our temp file is really there to replace it.
+                if (!tmp.isFile) error("temp file missing")
+                file.delete()
+                if (!tmp.renameTo(file)) error("rename failed")
+            }
         }
         true
     }.getOrElse {
@@ -34,6 +40,9 @@ internal class AtomicJsonFile(val file: File) {
 
     companion object {
         private const val TAG = "TetherX.Store"
+        private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+        private fun lockFor(f: File): Any = locks.getOrPut(f.absolutePath) { Any() }
 
         internal fun logW(msg: String, t: Throwable? = null) {
             // android.util.Log is a stub in JVM unit tests; never let logging throw.

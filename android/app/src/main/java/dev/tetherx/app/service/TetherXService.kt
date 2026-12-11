@@ -888,6 +888,13 @@ class TetherXService : VpnService() {
             }
 
             ACTION_ALLOWANCE_RESUME -> {
+                if (!_stateFlow.value.running) {
+                    // Notification tapped after sharing stopped: nothing is paused. Don't let a
+                    // PendingIntent bring the service up in the background.
+                    runCatching { AllowanceNotifier(this).cancel() }
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 onAllowanceResume(intent.getBooleanExtra(EXTRA_FOR_CYCLE, false))
                 return START_STICKY
             }
@@ -1216,6 +1223,9 @@ class TetherXService : VpnService() {
         DiagnosticsHub.detachService(selfHeal)
         runCatching { usageStore?.flush() }
         runCatching { allowanceMonitor?.flush() }
+        // The service is gone: a "guests paused" alert's resume buttons would do nothing (or start
+        // a background service), so clear it. Plain threshold alerts stay.
+        if (AllowanceHub.status.value?.guestsPaused == true) runCatching { AllowanceNotifier(this).cancel() }
         AllowanceHub.serviceActive = false
         // Nothing is paused once the service is gone; don't leave resume buttons that do nothing.
         AllowanceHub.status.value?.takeIf { it.guestsPaused }?.let { AllowanceHub.publish(it.copy(guestsPaused = false)) }

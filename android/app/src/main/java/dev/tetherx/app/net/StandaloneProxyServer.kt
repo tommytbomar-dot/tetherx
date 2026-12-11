@@ -610,7 +610,12 @@ class StandaloneProxyServer(
             )
             return
         }
-        if (serveSetupRoute(method, cleanPath, headers, rawOut)) return
+        // The Wi-Fi passphrase (setup page / Apple profile) is only for group members reaching the
+        // phone by its own name: not for other apps on the phone (loopback) and not for a page
+        // that DNS-rebinds its own hostname onto this port.
+        val mayShowPassphrase = (loopbackMaySeePassphrase || !client.inetAddress.isLoopbackAddress) &&
+            hostHeaderIsSelf(headers)
+        if (serveSetupRoute(method, cleanPath, headers, rawOut, mayShowPassphrase)) return
 
         val parsedTarget = parseHttpProxyTarget(target, headers)
         if (parsedTarget == null) {
@@ -684,6 +689,21 @@ class StandaloneProxyServer(
         }
     }
 
+    /** Tests only: JVM tests can only connect over loopback, standing in for a group member. */
+    @Volatile internal var loopbackMaySeePassphrase = false
+
+    /** True when the Host header is absent (HTTP/1.0) or names this phone (IP, PAC host, loopback). */
+    private fun hostHeaderIsSelf(headers: List<Pair<String, String>>): Boolean {
+        val raw = headers.firstOrNull { it.first.equals("host", ignoreCase = true) }?.second?.trim()
+            ?: return true
+        val host = when {
+            raw.startsWith("[") -> raw.substringAfter('[').substringBefore(']')
+            raw.count { it == ':' } == 1 -> raw.substringBefore(':')
+            else -> raw
+        }.lowercase(Locale.US)
+        return isSelfHost(host)
+    }
+
     private fun isSelfHost(host: String): Boolean =
         host == DEFAULT_PAC_HOST || host == "127.0.0.1" || host == "localhost" ||
             host == runCatching { pacHostProvider() }.getOrNull()?.lowercase(Locale.US)
@@ -694,6 +714,7 @@ class StandaloneProxyServer(
         path: String,
         headers: List<Pair<String, String>>,
         out: OutputStream,
+        mayShowPassphrase: Boolean,
     ): Boolean {
         val reply = SetupRoutes.route(
             method = method,
@@ -703,7 +724,7 @@ class StandaloneProxyServer(
                 val creds = runCatching { wifiCredentialsProvider() }.getOrNull()
                 SetupNetwork(
                     ssid = creds?.ssid.orEmpty(),
-                    passphrase = creds?.passphrase.orEmpty(),
+                    passphrase = if (mayShowPassphrase) creds?.passphrase.orEmpty() else "",
                     host = pacHostProvider().ifBlank { DEFAULT_PAC_HOST },
                     httpPort = boundHttpPort,
                     socksPort = boundSocksPort,

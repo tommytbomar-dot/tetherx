@@ -50,8 +50,14 @@ object DiagnosticsHub {
     /** Persisted ANR / crash / memory-kill records, newest first. */
     val exitRecords: StateFlow<List<ExitRecord>> = _exitRecords.asStateFlow()
 
-    /** Doctor probes: 4 threads max, small stacks, bounded queue (rejections become "busy"). */
-    val probePool: ExecutorService by lazy { boundedPool("tx-doctor", threads = 4, queue = 32, discardOldest = false) }
+    /**
+     * Doctor probes: 4 threads max, bounded queue (rejections become "busy"). 1 MiB stacks: these
+     * threads run TLS handshakes, and a native stack overflow would kill the whole service process
+     * (and with it the USB session).
+     */
+    val probePool: ExecutorService by lazy {
+        boundedPool("tx-doctor", threads = 4, queue = 32, discardOldest = false, stackBytes = 1024 * 1024L)
+    }
 
     /** Diagnostics file I/O, one thread, drops the oldest task if flooded. */
     private val ioPool: ExecutorService by lazy { boundedPool("tx-diag-io", threads = 1, queue = 64, discardOldest = true) }
@@ -195,10 +201,16 @@ object DiagnosticsHub {
     /** Blocking: persisted warnings from earlier runs (call off the main thread). */
     fun persistedEvents(n: Int): List<String> = events?.tail(n).orEmpty()
 
-    private fun boundedPool(name: String, threads: Int, queue: Int, discardOldest: Boolean): ExecutorService {
+    private fun boundedPool(
+        name: String,
+        threads: Int,
+        queue: Int,
+        discardOldest: Boolean,
+        stackBytes: Long = 256 * 1024L,
+    ): ExecutorService {
         val seq = AtomicInteger(0)
         val factory = ThreadFactory { r ->
-            Thread(null, r, "$name-${seq.incrementAndGet()}", 256 * 1024L).apply { isDaemon = true }
+            Thread(null, r, "$name-${seq.incrementAndGet()}", stackBytes).apply { isDaemon = true }
         }
         return ThreadPoolExecutor(
             threads, threads, 20L, TimeUnit.SECONDS, ArrayBlockingQueue(queue), factory,

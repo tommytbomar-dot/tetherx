@@ -122,6 +122,13 @@ object ClientController {
             reportError("Client mode needs Android 10 or newer.")
             return
         }
+        // Both VPN services share this app's UID: establishing the client tunnel would silently
+        // replace TetherXService's VPN (no onRevoke), and the reverse. A phone that is sharing is
+        // a host, not a client, so refuse instead of breaking the shared connection.
+        if (dev.tetherx.app.service.TetherXService.stateFlow.value.running) {
+            reportError("This phone is sharing its internet. Stop sharing first to use it as a client.", endpoint.display())
+            return
+        }
         lastFromService = null
         _status.value = ClientSnapshot(phase = ClientPhase.CONNECTING, host = endpoint.display())
         _traffic.value = ClientTraffic()

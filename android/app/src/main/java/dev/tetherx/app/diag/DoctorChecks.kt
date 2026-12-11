@@ -39,7 +39,7 @@ data class FamilyOutcome(val ok: Boolean, val ms: Long = 0L, val error: ProbeErr
  */
 object DoctorChecks {
 
-    const val HEARTBEAT_STALE_MS = 5_000L
+    const val HEARTBEAT_STALE_MS = 15_000L
     const val RECENT_STALL_MS = 15 * 60_000L
     private const val CLIENT_IDLE_MS = 2 * 60_000L
 
@@ -132,7 +132,9 @@ object DoctorChecks {
             return DoctorRow(
                 id, CheckStatus.FAIL,
                 "The sharing service stopped responding (no heartbeat for ${heartbeatAgeMs / 1000} s).",
-                nextStep = "Share a report, then stop and start sharing.",
+                // Never advise stop/start here: that drops a working USB/PC session. A stall
+                // usually clears by itself; the report captures it if it doesn't.
+                nextStep = "Wait a few seconds and run Doctor again. If it stays red, share a report.",
                 fix = FixAction.SHARE_REPORT, code = "heartbeat_stale",
             )
         }

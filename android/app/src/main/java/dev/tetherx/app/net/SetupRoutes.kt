@@ -158,7 +158,8 @@ object SetupRoutes {
             )
             SetupProfiles.PATH_MOBILECONFIG -> {
                 val net = network()
-                if (!net.ready) {
+                // No passphrase = not ready, or withheld from this requester (loopback / foreign Host).
+                if (!net.ready || net.passphrase.isBlank()) {
                     SetupResponse.text(
                         MIME_TEXT,
                         "The phone's Wi-Fi isn't ready yet. Try again in a few seconds.\n",

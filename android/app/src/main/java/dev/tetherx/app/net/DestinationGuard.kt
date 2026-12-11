@@ -142,14 +142,22 @@ class DestinationGuard(
         @Volatile private var loadedAtMs = 0L
         @Volatile private var loaded = false
 
+        private companion object {
+            const val RETRY_AFTER_FAILURE_MS = 1_000L
+        }
+
         override fun invoke(): Collection<InetAddress> {
             if (loaded && nowMs() - loadedAtMs < ttlMs) return cached
             synchronized(this) {
                 val now = nowMs()
                 if (!loaded || now - loadedAtMs >= ttlMs) {
-                    runCatching(source).onSuccess { cached = it }
-                    loadedAtMs = now
+                    val result = runCatching(source)
+                    result.onSuccess { cached = it }
+                    // A failed read keeps the previous list but retries after ~1 s instead of a
+                    // full TTL, so a first-time failure doesn't leave own addresses unguarded long.
+                    loadedAtMs = if (result.isSuccess) now else now - ttlMs + minOf(ttlMs, RETRY_AFTER_FAILURE_MS)
                     loaded = true
+                    result.onFailure { runCatching { android.util.Log.w("TetherX.Guard", "own-address read failed", it) } }
                 }
             }
             return cached

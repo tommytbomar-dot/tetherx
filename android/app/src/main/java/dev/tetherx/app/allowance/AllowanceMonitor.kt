@@ -1,6 +1,12 @@
 package dev.tetherx.app.allowance
 
 import java.time.ZoneId
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Where threshold / pause alerts go (the Android notifier in production). */
 interface AllowanceAlertSink {
@@ -13,8 +19,10 @@ interface AllowanceAlertSink {
  * Drives the allowance tracker from TetherXService's existing 1 s stats scheduler.
  *
  * Threading contract: [tick], [requestEvaluation] and [resume] run ONLY on that scheduler thread
- * (the service enqueues them; the main thread never calls in), so the blocking official query
- * never touches the main thread and no lock is held while it runs. [flush] may also be called
+ * (the service enqueues them; the main thread never calls in). The blocking official query runs
+ * on [queryExecutor] (its own short-lived thread), never on the 1 s stats thread, so a slow
+ * NetworkStatsManager poll can't stall the stats tick / heartbeat; its result is applied to the
+ * tracker on the next tick. [flush] may also be called
  * from onDestroy; it only snapshots the thread-safe tracker and writes a small file.
  *
  * Cadence: record every tick (in-memory), evaluate every [EVAL_INTERVAL_MS] or on request,
@@ -34,12 +42,18 @@ class AllowanceMonitor(
     private val onCycleStart: (String) -> Unit = {},
     private val systemZone: () -> ZoneId = { ZoneId.systemDefault() },
     private val log: (String) -> Unit = {},
+    /** Runs the blocking official query. Tests pass a direct executor. */
+    private val queryExecutor: Executor = defaultQueryExecutor(),
 ) {
+    private class OfficialResult(val cycleKey: String, val bytes: Long?, val atMs: Long)
+    private val pendingOfficial = AtomicReference<OfficialResult?>(null)
+    private val officialInFlight = AtomicBoolean(false)
+
     @Volatile private var tracker: AllowanceTracker? = null
     private var recordZone: ZoneId? = null
     private var lastEvalMs = 0L
     private var lastSaveMs = 0L
-    private var pendingEval = true
+    @Volatile private var pendingEval = true
     private var guestsPaused: Boolean? = null
 
     /** Latest decision (for the service's pause state). */
@@ -105,23 +119,54 @@ class AllowanceMonitor(
         if (wasPaused != e.pauseGuests) {
             guestsPaused = e.pauseGuests
             onGuestPause(e.pauseGuests)
+            // Pause lifted (resume ran, plan edited, cycle reset): drop the stale alert.
+            if (!e.pauseGuests && wasPaused == true) alerts.cancel()
         }
+        // Persist fired thresholds / pause state at once so a restart can't re-post the same alert.
+        if (e.alertThreshold != null || wasPaused != e.pauseGuests) flush(nowMs)
     }
 
-    /** Queries Android's count if due. Returns true when a query was made. BLOCKING. */
+    /**
+     * Applies a finished official query, and starts a new one (off this thread) if due.
+     * Returns true when a fresh official result was applied on this call.
+     */
     private fun maybeQueryOfficial(t: AllowanceTracker, plan: AllowancePlan, nowMs: Long, zone: ZoneId): Boolean {
+        var applied = applyPendingOfficial(t)
+        if (officialInFlight.get()) return applied
         val last = t.lastOfficialAttemptMs()
-        if (last != 0L && nowMs >= last && nowMs - last < OFFICIAL_POLL_MS) return false
+        if (last != 0L && nowMs >= last && nowMs - last < OFFICIAL_POLL_MS) return applied
         val cycle = t.currentCycle(plan, nowMs, zone)
-        // Buckets are only returned when they lie entirely inside the range, so extend the end
-        // past "now" to include the bucket in progress.
-        val bytes = runCatching { official.queryBytes(cycle.startMs, nowMs + OFFICIAL_END_SLACK_MS) }.getOrNull()
-        t.recordOfficial(cycle.key, bytes, nowMs)
-        if (bytes == null) log("official usage unavailable; using TetherX's own counters")
+        officialInFlight.set(true)
+        val submitted = runCatching {
+            queryExecutor.execute {
+                // Buckets are only returned when they lie entirely inside the range, so extend the
+                // end past "now" to include the bucket in progress.
+                val bytes = runCatching { official.queryBytes(cycle.startMs, nowMs + OFFICIAL_END_SLACK_MS) }.getOrNull()
+                pendingOfficial.set(OfficialResult(cycle.key, bytes, nowMs))
+                officialInFlight.set(false)
+                pendingEval = true
+            }
+        }.isSuccess
+        if (!submitted) officialInFlight.set(false)
+        if (applyPendingOfficial(t)) applied = true // direct executor (tests): result is ready now
+        return applied
+    }
+
+    private fun applyPendingOfficial(t: AllowanceTracker): Boolean {
+        val r = pendingOfficial.getAndSet(null) ?: return false
+        t.recordOfficial(r.cycleKey, r.bytes, r.atMs)
+        if (r.bytes == null) log("official usage unavailable; using TetherX's own counters")
         return true
     }
 
     companion object {
+        /** One short-lived daemon thread; extra submissions while busy are dropped. */
+        fun defaultQueryExecutor(): Executor = ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(1),
+            { r -> Thread(null, r, "tx-allowance-query", 512L * 1024L).apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardPolicy(),
+        )
+
         const val EVAL_INTERVAL_MS = 30_000L
         const val SAVE_INTERVAL_MS = 60_000L
         const val OFFICIAL_POLL_MS = 15L * 60 * 1000

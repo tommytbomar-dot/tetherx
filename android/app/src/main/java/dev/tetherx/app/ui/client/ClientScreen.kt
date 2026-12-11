@@ -76,7 +76,7 @@ fun ClientScreen(
     val status by ClientController.status.collectAsState()
     // Only the one boolean this screen needs from the host service's state.
     val hostVpnActive by remember {
-        TetherXService.stateFlow.map { it.running && it.vpnActive }.distinctUntilChanged()
+        TetherXService.stateFlow.map { it.running }.distinctUntilChanged()
     }.collectAsState(initial = false)
 
     var hostText by rememberSaveable { mutableStateOf("") }
@@ -123,8 +123,8 @@ fun ClientScreen(
             Banner(
                 visible = hostVpnActive,
                 icon = Icons.Rounded.VpnKey,
-                title = "Sharing on this device is using the VPN",
-                body = "Android allows one VPN at a time. Connecting here replaces it.",
+                title = "This phone is sharing its internet",
+                body = "Stop sharing first. A phone can't share and be a client at the same time.",
                 container = MaterialTheme.colorScheme.tertiaryContainer,
                 onContainer = MaterialTheme.colorScheme.onTertiaryContainer,
             )

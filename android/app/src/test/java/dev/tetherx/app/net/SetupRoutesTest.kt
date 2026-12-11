@@ -239,6 +239,16 @@ class SetupRoutesTest {
         val p = startProxy(outbound, file)
         val port = p.boundHttpPort
 
+        // Other apps on the phone (loopback) never get the Wi-Fi passphrase.
+        val local = exchange(port, "GET /tetherx.mobileconfig HTTP/1.1\r\nHost: 192.168.49.1:$port\r\n\r\n")
+        assertEquals("HTTP/1.1 503 Service Unavailable", local.status)
+        assertFalse(local.bodyText.contains("pass &amp;"))
+
+        p.loopbackMaySeePassphrase = true // stand in for a Wi-Fi Direct group member
+        // A rebinding page (foreign Host header) doesn't get it either.
+        val rebound = exchange(port, "GET /tetherx.mobileconfig HTTP/1.1\r\nHost: evil.example:$port\r\n\r\n")
+        assertEquals("HTTP/1.1 503 Service Unavailable", rebound.status)
+
         val profile = exchange(port, "GET /tetherx.mobileconfig HTTP/1.1\r\nHost: 192.168.49.1:$port\r\n\r\n")
         assertEquals("HTTP/1.1 200 OK", profile.status)
         assertEquals("application/x-apple-aspen-config", profile.headers["content-type"])

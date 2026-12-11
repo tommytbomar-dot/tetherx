@@ -92,7 +92,9 @@ class DoctorChecksTest {
     fun serviceStates() {
         assertEquals(FixAction.START_SHARING, DoctorChecks.evaluateService(false, null, true, threadsOk, null, 0L).fix)
         assertEquals("starting", DoctorChecks.evaluateService(true, null, true, threadsOk, null, 0L).code)
-        assertEquals("heartbeat_stale", DoctorChecks.evaluateService(true, 6_000L, true, threadsOk, null, 0L).code)
+        assertEquals("heartbeat_stale", DoctorChecks.evaluateService(true, 16_000L, true, threadsOk, null, 0L).code)
+        // A few seconds' stall (e.g. a slow stats query) is not "stopped responding".
+        assertEquals(CheckStatus.OK, DoctorChecks.evaluateService(true, 6_000L, true, threadsOk, null, 0L).status)
         assertEquals(CheckStatus.OK, DoctorChecks.evaluateService(true, 900L, true, threadsOk, null, 0L).status)
         assertEquals("battery_optimized", DoctorChecks.evaluateService(true, 900L, false, threadsOk, null, 0L).code)
     }

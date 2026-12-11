@@ -78,6 +78,9 @@ class WirelessTransportListener(
     companion object {
         const val DEFAULT_PORT = 17421
 
+        /** Whole TLS handshake + auth line must finish within this, or the socket is closed. */
+        const val HANDSHAKE_DEADLINE_MS = 15_000L
+
         /**
          * Pre-auth TLS handshakes run on a bounded pool: any LAN peer can open connections, and
          * an unbounded pool let a connect storm grow threads without limit (ANR / OOM).
@@ -279,8 +282,27 @@ class WirelessTransportListener(
         }
     }
 
+    /**
+     * Closes a pre-auth socket that hasn't finished TLS + the auth line within
+     * [HANDSHAKE_DEADLINE_MS] in total (soTimeout is per read, so a byte-every-9-s peer could
+     * otherwise hold one of the few auth slots for hours). One lazy daemon thread.
+     */
+    private val handshakeDeadline by lazy {
+        java.util.concurrent.ScheduledThreadPoolExecutor(1) { r ->
+            Thread(r, "tx-wifi-auth-deadline").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+    }
+
     private fun handleClient(sock: SSLSocket) {
         var handedOff = false
+        val released = AtomicBoolean(false)
+        val deadline = runCatching {
+            handshakeDeadline.schedule(
+                { if (!released.get()) runCatching { sock.close() } },
+                HANDSHAKE_DEADLINE_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }.getOrNull()
         try {
             sock.soTimeout = 10_000
             sock.tcpNoDelay = true
@@ -328,6 +350,8 @@ class WirelessTransportListener(
                     }
                     val wrappedIn = SocketClosingInputStream(rawIn, closer)
                     val wrappedOut = SocketClosingOutputStream(rawOut, closer)
+                    released.set(true)
+                    deadline?.cancel(false)
                     handedOff = true
                     onClientConnected(wrappedIn, wrappedOut)
                 }
@@ -339,6 +363,7 @@ class WirelessTransportListener(
         } catch (t: Throwable) {
             runCatching { android.util.Log.w("TetherXWireless", "TLS client failed: ${t.message}", t) }
         } finally {
+            deadline?.cancel(false)
             if (!handedOff) {
                 runCatching { sock.close() }
             }
