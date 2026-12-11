@@ -52,6 +52,8 @@ class StandaloneProxyServer(
     private val mobileUserAgentProvider: () -> String? = { null },
     private val socketFactory: () -> Socket = { Socket() },
     private val clientFilter: (InetAddress) -> Boolean = ::isAllowedClientAddress,
+    /** Per-client policy hook (see [ClientPolicy]). Not consulted yet; wired by the proxy owner. */
+    @Suppress("unused") private val policyProvider: () -> ClientPolicy = { ClientPolicy.AllowAll },
 ) {
     companion object {
         const val DEFAULT_HTTP_PORT = 8282

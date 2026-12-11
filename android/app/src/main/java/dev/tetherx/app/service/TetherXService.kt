@@ -39,7 +39,6 @@ import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.net.SplitTunnelStore
 import dev.tetherx.app.net.StandaloneProxyServer
 import dev.tetherx.app.net.StandaloneProxyStats
-import dev.tetherx.app.net.ProxyClientStats
 import dev.tetherx.app.proto.TxProto
 import dev.tetherx.app.transport.AdbTransportListener
 import dev.tetherx.app.transport.AoaTransportHandler
@@ -49,6 +48,7 @@ import dev.tetherx.app.transport.WirelessTransportListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -62,52 +62,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
-
-data class ServiceState(
-    val running: Boolean = false,
-    val connected: Boolean = false,
-    val transport: String = "none",
-    val mode: String = "forward",
-    val status: String = "idle",
-    val deviceId: String = "",
-    val deviceName: String = "",
-    val virtualIpv4: String = "",
-    val virtualIpv6: String = "",
-    val mtu: Int = TetherXService.DEFAULT_MTU,
-    val dnsServers: List<String> = emptyList(),
-    val rxBytes: Long = 0L,
-    val txBytes: Long = 0L,
-    val rxMbps: Double = 0.0,
-    val txMbps: Double = 0.0,
-    val rttMs: Double = 0.0,
-    val physicalNetworkAvailable: Boolean = false,
-    val physicalNetworkType: String = "",
-    val vpnConsentRequired: Boolean = false,
-    val vpnActive: Boolean = false,
-    val wirelessEnabled: Boolean = false,
-    val wirelessPort: Int = 0,
-    val wirelessSsid: String = "",
-    val wirelessPassphrase: String = "",
-    val wirelessHost: String = "",
-    val wirelessPairCode: String = "",
-    val wirelessLinkType: String = "",
-    val wirelessPairingUri: String = "",
-    val wirelessError: String? = null,
-    val wifiDirectHotspotEnabled: Boolean = false,
-    val wifiDirectActive: Boolean = false,
-    val wifiDirectSsid: String = "",
-    val wifiDirectPassphrase: String = "",
-    val wifiDirectHost: String = "",
-    val wifiDirectHttpProxyPort: Int = StandaloneProxyServer.DEFAULT_HTTP_PORT,
-    val wifiDirectSocksPort: Int = StandaloneProxyServer.DEFAULT_SOCKS_PORT,
-    val wifiDirectPacUrl: String = "",
-    val wifiDirectClientCount: Int = 0,
-    val wifiDirectActiveConnections: Int = 0,
-    val wifiDirectDevices: List<ProxyClientStats> = emptyList(),
-    val wifiDirectClientNames: List<String> = emptyList(),
-    val wifiDirectError: String? = null,
-    val lastError: String? = null,
-)
 
 /**
  * Foreground [VpnService] managing TX v1 transport sessions, physical non-VPN network binding
@@ -230,8 +184,29 @@ class TetherXService : VpnService() {
         const val ACTION_RELOAD_POLICY = "dev.tetherx.app.action.RELOAD_POLICY"
         const val ACTION_VPN_CONSENT_GRANTED = "dev.tetherx.app.action.VPN_CONSENT_GRANTED"
 
+        // Extension-point actions (Step 0). Like ACTION_STOP_WIFI_DIRECT they never start foreground.
+        const val ACTION_SET_DEVICE_PROFILE = "dev.tetherx.app.action.SET_DEVICE_PROFILE"
+        const val ACTION_FORGET_DEVICE = "dev.tetherx.app.action.FORGET_DEVICE"
+        const val ACTION_SET_AD_BLOCK = "dev.tetherx.app.action.SET_AD_BLOCK"
+        const val ACTION_PAUSE_HOTSPOT = "dev.tetherx.app.action.PAUSE_HOTSPOT"
+
         const val EXTRA_MODE = "mode"
         const val EXTRA_REQUEST_VPN_CONSENT = "request_vpn_consent"
+        /** JSON-encoded [DeviceProfile] (kotlinx.serialization). */
+        const val EXTRA_DEVICE_PROFILE_JSON = "device_profile_json"
+        const val EXTRA_ADDRESS = "address"
+        const val EXTRA_ENABLED = "enabled"
+
+        private val profileJson = Json { ignoreUnknownKeys = true }
+
+        fun encodeDeviceProfile(profile: DeviceProfile): String =
+            profileJson.encodeToString(DeviceProfile.serializer(), profile)
+
+        /** Returns null for null/blank/malformed input. */
+        fun decodeDeviceProfile(json: String?): DeviceProfile? {
+            if (json.isNullOrBlank()) return null
+            return runCatching { profileJson.decodeFromString(DeviceProfile.serializer(), json) }.getOrNull()
+        }
 
         private const val CHANNEL_ID = "tetherx_bridge"
         private const val CONSENT_CHANNEL_ID = "tetherx_consent"
@@ -688,6 +663,26 @@ class TetherXService : VpnService() {
                 return START_STICKY
             }
 
+            ACTION_SET_DEVICE_PROFILE -> {
+                decodeDeviceProfile(intent.getStringExtra(EXTRA_DEVICE_PROFILE_JSON))?.let { onSetDeviceProfile(it) }
+                return START_STICKY
+            }
+
+            ACTION_FORGET_DEVICE -> {
+                intent.getStringExtra(EXTRA_ADDRESS)?.takeIf { it.isNotBlank() }?.let { onForgetDevice(it) }
+                return START_STICKY
+            }
+
+            ACTION_SET_AD_BLOCK -> {
+                onSetAdBlock(intent.getBooleanExtra(EXTRA_ENABLED, false))
+                return START_STICKY
+            }
+
+            ACTION_PAUSE_HOTSPOT -> {
+                onPauseHotspot(intent.getBooleanExtra(EXTRA_ENABLED, false))
+                return START_STICKY
+            }
+
             ACTION_SET_MODE -> {
                 val mode = normalizeMode(intent.getStringExtra(EXTRA_MODE))
                 if (!_stateFlow.value.running) {
@@ -779,6 +774,24 @@ class TetherXService : VpnService() {
                 return START_STICKY
             }
         }
+    }
+
+    // --- Extension-point stubs (Step 0): state only, no networking side effects yet. ---
+
+    private fun onSetDeviceProfile(profile: DeviceProfile) {
+        updateState { it.copy(deviceProfiles = it.deviceProfiles + (profile.address to profile)) }
+    }
+
+    private fun onForgetDevice(address: String) {
+        updateState { it.copy(deviceProfiles = it.deviceProfiles - address) }
+    }
+
+    private fun onSetAdBlock(enabled: Boolean) {
+        updateState { it.copy(adBlockEnabled = enabled) }
+    }
+
+    private fun onPauseHotspot(paused: Boolean) {
+        updateState { it.copy(hotspotPaused = paused) }
     }
 
     override fun onRevoke() {
