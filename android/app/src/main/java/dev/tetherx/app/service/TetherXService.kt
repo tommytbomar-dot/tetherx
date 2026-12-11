@@ -635,9 +635,12 @@ class TetherXService : VpnService() {
     }
 
     private val sessionLock = Any()
-    private var currentSession: SessionEngine? = null
+    @Volatile private var currentSession: SessionEngine? = null
     private var currentForwardEngine: ForwardProxyEngine? = null
-    private var activeHelloConfig: TxProto.HelloPayload = TxProto.HelloPayload(
+    // Guarded by helloLock (writes) and @Volatile (reads) — never by sessionLock, so the main
+    // thread never waits for sessionLock, which transport threads hold during slow setup.
+    private val helloLock = Any()
+    @Volatile private var activeHelloConfig: TxProto.HelloPayload = TxProto.HelloPayload(
         mode = "forward",
         ipv4 = DEFAULT_LAN_IPV4,
         ipv6 = DEFAULT_LAN_IPV6,
@@ -720,8 +723,8 @@ class TetherXService : VpnService() {
     private fun isHotspotPaused(): Boolean = manualPaused || autoPauseReason != null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        val config = synchronized(sessionLock) { activeHelloConfig }
-        val connected = synchronized(sessionLock) { currentSession != null }
+        val config = activeHelloConfig
+        val connected = currentSession != null
         if (connected && requiresVpn(config.mode) && VpnService.prepare(this) == null) {
             establishOrUpdateVpn(config)
         }
@@ -844,9 +847,9 @@ class TetherXService : VpnService() {
                 val mode = normalizeMode(intent.getStringExtra(EXTRA_MODE))
                 if (!_stateFlow.value.running) {
                     if (mode != null) {
-                        synchronized(sessionLock) {
+                        synchronized(helloLock) {
                             activeHelloConfig = activeHelloConfig.copy(mode = mode)
-                        }
+                            }
                         updateState { it.copy(mode = mode) }
                     }
                     stopSelf()
@@ -859,7 +862,7 @@ class TetherXService : VpnService() {
             }
 
             ACTION_RELOAD_POLICY -> {
-                val cfg = synchronized(sessionLock) { activeHelloConfig }
+                val cfg = activeHelloConfig
                 if (_stateFlow.value.connected && requiresVpn(cfg.mode) && VpnService.prepare(this) == null) {
                     establishOrUpdateVpn(cfg)
                 }
@@ -867,7 +870,7 @@ class TetherXService : VpnService() {
             }
 
             ACTION_VPN_CONSENT_GRANTED -> {
-                val cfg = synchronized(sessionLock) { activeHelloConfig }
+                val cfg = activeHelloConfig
                 if (VpnService.prepare(this) == null) {
                     cancelConsentNotification()
                     if (_stateFlow.value.connected && requiresVpn(cfg.mode)) {
@@ -880,7 +883,7 @@ class TetherXService : VpnService() {
                                 vpnActive = established,
                             )
                         }
-                        synchronized(sessionLock) { currentSession }?.sendControl(
+                        currentSession?.sendControl(
                             TxProto.ControlPayload(mode = cfg.mode, mtu = cfg.mtu, status = newStatus),
                         )
                         refreshForegroundNotification()
@@ -894,9 +897,9 @@ class TetherXService : VpnService() {
             ACTION_ATTACH_AOA -> {
                 val requestedMode = normalizeMode(intent.getStringExtra(EXTRA_MODE))
                 if (requestedMode != null && !_stateFlow.value.running) {
-                    synchronized(sessionLock) {
+                    synchronized(helloLock) {
                         activeHelloConfig = activeHelloConfig.copy(mode = requestedMode)
-                    }
+                        }
                     updateState { it.copy(mode = requestedMode) }
                 }
                 ensureRunningForeground()
@@ -917,9 +920,9 @@ class TetherXService : VpnService() {
                 if (intent != null) markUserStopped(false)
                 val requestedMode = normalizeMode(intent?.getStringExtra(EXTRA_MODE))
                 if (requestedMode != null) {
-                    synchronized(sessionLock) {
+                    synchronized(helloLock) {
                         activeHelloConfig = activeHelloConfig.copy(mode = requestedMode)
-                    }
+                        }
                     updateState { it.copy(mode = requestedMode) }
                 }
                 ensureRunningForeground()
@@ -1065,7 +1068,7 @@ class TetherXService : VpnService() {
 
     override fun onRevoke() {
         teardownVpn()
-        val cfg = synchronized(sessionLock) { activeHelloConfig }
+        val cfg = activeHelloConfig
         if (_stateFlow.value.connected && requiresVpn(cfg.mode)) {
             postVpnConsentNotification()
             updateState {
@@ -1075,7 +1078,7 @@ class TetherXService : VpnService() {
                     vpnActive = false,
                 )
             }
-            synchronized(sessionLock) { currentSession }?.sendControl(
+            currentSession?.sendControl(
                 TxProto.ControlPayload(mode = cfg.mode, status = "pending_vpn_consent"),
             )
             refreshForegroundNotification()
@@ -1356,7 +1359,7 @@ class TetherXService : VpnService() {
         if (wasEnabled) {
             reselectPhysicalNetwork()
         }
-        if (synchronized(sessionLock) { currentSession == null }) {
+        if (currentSession == null) {
             releaseWakeLock()
         }
         updateState {
@@ -1630,7 +1633,7 @@ class TetherXService : VpnService() {
                 mtu = if (payload.mtu in 576..65535) payload.mtu else DEFAULT_MTU,
                 dns = if (payload.dns.isNotEmpty()) payload.dns else listOf(DEFAULT_DNS_IPV4),
             )
-            synchronized(sessionLock) {
+            synchronized(helloLock) {
                 activeHelloConfig = normalized
             }
 
@@ -1736,7 +1739,7 @@ class TetherXService : VpnService() {
 
         override fun onControl(payload: TxProto.ControlPayload) {
             val nextMode = resolveControlMode(payload)
-            val updated = synchronized(sessionLock) {
+            val updated = synchronized(helloLock) {
                 activeHelloConfig = activeHelloConfig.copy(
                     mode = nextMode,
                     mtu = if (payload.mtu in 576..65535) payload.mtu else activeHelloConfig.mtu,
@@ -1839,8 +1842,10 @@ class TetherXService : VpnService() {
         val updated: TxProto.HelloPayload
         synchronized(sessionLock) {
             sess = currentSession
-            activeHelloConfig = activeHelloConfig.copy(mode = mode)
-            updated = activeHelloConfig
+            updated = synchronized(helloLock) {
+                activeHelloConfig = activeHelloConfig.copy(mode = mode)
+                activeHelloConfig
+            }
         }
 
         if (sess == null) {
@@ -1928,7 +1933,7 @@ class TetherXService : VpnService() {
                     if (n < 0) break
                     if (n == 0) continue
                     val pkt = buf.copyOf(n)
-                    synchronized(sessionLock) { currentSession }?.sendIpPacket(pkt)
+                    currentSession?.sendIpPacket(pkt)
                 }
             } catch (_: Throwable) {
                 // TUN fd closed during teardown.
@@ -2105,7 +2110,7 @@ class TetherXService : VpnService() {
             }
             refreshWifiDirectHotspotState()
         }
-        val sess = synchronized(sessionLock) { currentSession }
+        val sess = currentSession
         if (sess == null) {
             val proxy = standaloneProxyServer
             if (wifiDirectHotspotEnabled.get() && proxy != null && proxy.isRunning) {
