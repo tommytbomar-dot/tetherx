@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
@@ -230,6 +231,7 @@ private fun SessionTimer(sinceMs: Long, color: Color) {
         text = "· " + formatDuration(now - sinceMs),
         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
         color = color,
+        modifier = Modifier.clearAndSetSemantics { },
     )
 }
 
@@ -455,7 +457,9 @@ private fun TileFrame(
         modifier = modifier
             .height(minHeight)
             .clip(MaterialTheme.shapes.large)
-            .semantics(mergeDescendants = true) { contentDescription = a11y },
+            // Stable label only: live numbers in semantics are re-diffed every second on the
+            // main thread whenever any accessibility service is on (caused ANRs).
+            .clearAndSetSemantics { contentDescription = label },
     ) {
         Column(Modifier.padding(horizontal = Space.md, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -68,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -340,9 +341,7 @@ private fun LiveThroughputCard(series: SparkSeries, rxBytes: Long, txBytes: Long
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(96.dp)
-                    .semantics {
-                        contentDescription = "Throughput chart. Download ${formatMbps(rxMbps)}, upload ${formatMbps(txMbps)}"
-                    },
+                    .clearAndSetSemantics { contentDescription = "Throughput chart" },
             )
             if (series.isEmpty) {
                 Text(
