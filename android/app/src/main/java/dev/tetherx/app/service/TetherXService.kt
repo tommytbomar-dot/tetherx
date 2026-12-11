@@ -44,6 +44,8 @@ import dev.tetherx.app.net.SessionEngineFrameSink
 import dev.tetherx.app.net.SplitTunnelMode
 import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.net.SplitTunnelStore
+import dev.tetherx.app.net.HostBlocklist
+import dev.tetherx.app.net.ProxyPolicyEngine
 import dev.tetherx.app.net.StandaloneProxyServer
 import dev.tetherx.app.net.StandaloneProxyStats
 import dev.tetherx.app.proto.TxProto
@@ -659,13 +661,21 @@ class TetherXService : VpnService() {
     @Volatile private var storedProfiles: Map<String, DeviceProfile> = emptyMap()
     @Volatile private var autoDeviceNames: Map<String, String> = emptyMap()
 
-    /**
-     * Proxy policy hook. TODO(policy): net/ProxyPolicyEngine (built separately) will be assigned
-     * here, e.g. `currentPolicy = ProxyPolicyEngine(profiles = { storedProfiles }, todayBytes = ::todayBytes)`,
-     * and refreshed when profiles change. The proxy reads it through [hotspotPolicy], which adds
-     * the pause override on top.
-     */
-    @Volatile var currentPolicy: ClientPolicy = ClientPolicy.AllowAll
+    // Proxy policy: the proxy reads [hotspotPolicy], which puts the pause override on top of
+    // [currentPolicy] (per-device rules + ad blocking).
+    /** Loaded lazily from assets on first ad-block lookup (background thread inside HostBlocklist). */
+    private val hostBlocklist = HostBlocklist {
+        runCatching { applicationContext.assets.open(HostBlocklist.ASSET_PATH) }.getOrNull()
+    }
+    @Volatile private var adBlockOn: Boolean = false
+
+    /** Per-device block / daily cap / speed limit and ad blocking, read live by the hotspot proxy. */
+    @Volatile var currentPolicy: ClientPolicy = ProxyPolicyEngine(
+        profiles = { storedProfiles },
+        todayBytes = { todayBytes(it) },
+        adBlockEnabled = { adBlockOn },
+        blocklist = hostBlocklist,
+    )
     private val hotspotPolicy: ClientPolicy = PausablePolicy(inner = { currentPolicy }, paused = { isHotspotPaused() })
 
     @Volatile private var manualPaused = false
@@ -923,6 +933,8 @@ class TetherXService : VpnService() {
     private fun onSetAdBlock(enabled: Boolean) {
         runCatching { hotspotPrefs().edit().putBoolean(PREF_AD_BLOCK, enabled).apply() }
             .onFailure { logW("save ad-block failed", it) }
+        adBlockOn = enabled
+        if (enabled) runCatching { hostBlocklist.loadAsync() }
         updateState { it.copy(adBlockEnabled = enabled) }
     }
 
@@ -978,6 +990,7 @@ class TetherXService : VpnService() {
             usageStore = FileUsageHistoryStore(this)
         }.onFailure { logW("usage history store unavailable", it) }
         val adBlock = runCatching { hotspotPrefs().getBoolean(PREF_AD_BLOCK, false) }.getOrDefault(false)
+        adBlockOn = adBlock
         val usage = currentUsageHistory()
         lastPublishedUsage = usageStore?.flow?.value
         updateState {
@@ -1251,7 +1264,6 @@ class TetherXService : VpnService() {
             StandaloneProxyServer.isAllowedClientAddress(addr) &&
                 (addr.isLoopbackAddress || !isHotspotPaused())
         },
-        // TODO(policy): ProxyPolicyEngine hook. Assign [currentPolicy]; pause wraps it here.
         policyProvider = { hotspotPolicy },
     )
 
@@ -1382,6 +1394,7 @@ class TetherXService : VpnService() {
                 wifiDirectClientCount = info.clientCount,
                 wifiDirectActiveConnections = st.activeConnections,
                 wifiDirectDevices = proxy?.clientStats().orEmpty(),
+                adBlockedCount = proxy?.blockedHostCount ?: it.adBlockedCount,
                 wifiDirectClientNames = info.clients,
                 wifiDirectError = info.error,
             )
