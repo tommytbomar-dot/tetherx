@@ -17,8 +17,12 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -37,6 +41,8 @@ data class ProxyClientStats(
     val txBytes: Long,
     val activeConnections: Int,
     val lastSeenMs: Long,
+    /** Requests refused because the host was on the ad/tracker blocklist. */
+    val blockedHosts: Long = 0L,
 )
 
 /**
@@ -52,13 +58,29 @@ class StandaloneProxyServer(
     private val mobileUserAgentProvider: () -> String? = { null },
     private val socketFactory: () -> Socket = { Socket() },
     private val clientFilter: (InetAddress) -> Boolean = ::isAllowedClientAddress,
-    /** Per-client policy hook (see [ClientPolicy]). Not consulted yet; wired by the proxy owner. */
-    @Suppress("unused") private val policyProvider: () -> ClientPolicy = { ClientPolicy.AllowAll },
+    /**
+     * Per-client policy (see [ClientPolicy]), read again for every request, so swapping it
+     * takes effect at once. [ClientPolicy.AllowAll] skips all policy work.
+     */
+    private val policyProvider: () -> ClientPolicy = { ClientPolicy.AllowAll },
+    /** Simultaneous client connections allowed from one device; extra ones get 503 / SOCKS 0x01. */
+    private val maxConnectionsPerClient: Int = DEFAULT_MAX_CONNECTIONS_PER_CLIENT,
+    /** Simultaneous client connections allowed in total. */
+    private val maxConnectionsTotal: Int = DEFAULT_MAX_CONNECTIONS_TOTAL,
 ) {
     companion object {
         const val DEFAULT_HTTP_PORT = 8282
         const val DEFAULT_SOCKS_PORT = 1081
         const val DEFAULT_PAC_HOST = "192.168.49.1"
+        const val DEFAULT_MAX_CONNECTIONS_PER_CLIENT = 256
+        const val DEFAULT_MAX_CONNECTIONS_TOTAL = 1024
+
+        /** Time a client gets to send its request line/headers or SOCKS handshake. */
+        internal const val HANDSHAKE_TIMEOUT_MS = 15_000
+        private const val REJECT_TIMEOUT_MS = 2_000
+
+        /** How often a live tunnel re-checks that its device isn't paused or over its cap. */
+        private const val POLICY_RECHECK_NS = 2_000_000_000L
 
         /**
          * Default access policy: only loopback and the Android Wi-Fi Direct group subnet
@@ -189,10 +211,22 @@ class StandaloneProxyServer(
     private val txBytes = AtomicLong(0L)
     private val activeConnections = AtomicInteger(0)
     private val totalConnections = AtomicLong(0L)
+    private val blockedHosts = AtomicLong(0L)
+    private val rateLimiter = RateLimiter()
+    private var rejectExecutor: ThreadPoolExecutor? = null
+
+    // Accepted client sockets, for the connection caps.
+    private val openClientConnections = AtomicInteger(0)
+    private val openPerClient = ConcurrentHashMap<String, AtomicInteger>()
+
+    /** Requests refused with [PolicyDecision.BLOCK_HOST] since the proxy was created. */
+    val blockedHostCount: Long
+        get() = blockedHosts.get()
 
     private class ClientUsage {
         val rx = AtomicLong(0L)
         val tx = AtomicLong(0L)
+        val blocked = AtomicLong(0L)
         val active = AtomicInteger(0)
         @Volatile var lastSeenMs: Long = System.currentTimeMillis()
     }
@@ -210,7 +244,7 @@ class StandaloneProxyServer(
     fun clientStats(): List<ProxyClientStats> =
         clientUsage.entries
             .map { (addr, u) ->
-                ProxyClientStats(addr, u.rx.get(), u.tx.get(), u.active.get().coerceAtLeast(0), u.lastSeenMs)
+                ProxyClientStats(addr, u.rx.get(), u.tx.get(), u.active.get().coerceAtLeast(0), u.lastSeenMs, u.blocked.get())
             }
             .sortedByDescending { it.rxBytes + it.txBytes }
 
@@ -247,12 +281,21 @@ class StandaloneProxyServer(
             throw err
         }
 
-        val pool = Executors.newCachedThreadPool { runnable ->
-            Thread(runnable, "tx-standalone-proxy").apply { isDaemon = true }
-        }
+        // Cached-pool semantics, but bounded: each client connection uses up to 3 threads
+        // (handler + reverse copy, or UDP control + 2 pumps). Over the bound, execute()
+        // throws RejectedExecutionException, which every caller handles by closing.
+        val pool = ThreadPoolExecutor(
+            0, maxConnectionsTotal * 3 + 8, 60L, TimeUnit.SECONDS, SynchronousQueue(),
+        ) { runnable -> Thread(runnable, "tx-standalone-proxy").apply { isDaemon = true } }
+        // Tiny pool that answers over-limit clients (503 / SOCKS 0x01) off the accept thread.
+        val rejecter = ThreadPoolExecutor(
+            2, 2, 30L, TimeUnit.SECONDS, ArrayBlockingQueue(64),
+        ) { runnable -> Thread(runnable, "tx-standalone-proxy-busy").apply { isDaemon = true } }
+        rejecter.allowCoreThreadTimeOut(true)
         httpServerSocket = httpSrv
         socksServerSocket = socksSrv
         executor = pool
+        rejectExecutor = rejecter
         running.set(true)
 
         pool.execute { acceptLoop(httpSrv, isSocks = false) }
@@ -277,6 +320,9 @@ class StandaloneProxyServer(
         }
         executor?.shutdownNow()
         executor = null
+        rejectExecutor?.shutdownNow()
+        rejectExecutor = null
+        rateLimiter.clear()
     }
 
     private fun acceptLoop(server: ServerSocket, isSocks: Boolean) {
@@ -300,26 +346,135 @@ class StandaloneProxyServer(
                 runCatching { client.close() }
                 break
             }
+            val clientKey = displayHost(remote)
+            if (!reserveConnectionSlot(clientKey)) {
+                rejectBusy(client, isSocks)
+                continue
+            }
             activeSockets.add(client)
-            pool.execute {
-                try {
-                    client.tcpNoDelay = true
-                    if (isSocks) {
-                        handleSocksClient(client)
-                    } else {
-                        handleHttpClient(client)
+            try {
+                pool.execute {
+                    try {
+                        client.tcpNoDelay = true
+                        // Bounded wait for the request/handshake; tunnels reset it to 0.
+                        client.soTimeout = HANDSHAKE_TIMEOUT_MS
+                        if (isSocks) {
+                            handleSocksClient(client, clientKey)
+                        } else {
+                            handleHttpClient(client, clientKey)
+                        }
+                    } catch (_: Throwable) {
+                        // Closed cleanly below.
+                    } finally {
+                        activeSockets.remove(client)
+                        runCatching { client.close() }
+                        releaseConnectionSlot(clientKey)
                     }
-                } catch (_: Throwable) {
-                    // Closed cleanly below.
-                } finally {
-                    activeSockets.remove(client)
-                    runCatching { client.close() }
                 }
+            } catch (_: RejectedExecutionException) {
+                activeSockets.remove(client)
+                releaseConnectionSlot(clientKey)
+                rejectBusy(client, isSocks)
             }
         }
     }
 
-    private fun handleHttpClient(client: Socket) {
+    private fun reserveConnectionSlot(clientKey: String): Boolean {
+        val perClient = openPerClient.computeIfAbsent(clientKey) { AtomicInteger(0) }
+        if (perClient.incrementAndGet() > maxConnectionsPerClient) {
+            perClient.decrementAndGet()
+            return false
+        }
+        if (openClientConnections.incrementAndGet() > maxConnectionsTotal) {
+            openClientConnections.decrementAndGet()
+            perClient.decrementAndGet()
+            return false
+        }
+        return true
+    }
+
+    private fun releaseConnectionSlot(clientKey: String) {
+        openClientConnections.decrementAndGet()
+        openPerClient[clientKey]?.decrementAndGet()
+    }
+
+    /** Answers an over-limit client with 503 / SOCKS 0x01 without blocking the accept loop. */
+    private fun rejectBusy(client: Socket, isSocks: Boolean) {
+        val rejecter = rejectExecutor
+        if (rejecter == null) {
+            runCatching { client.close() }
+            return
+        }
+        val task = Runnable {
+            try {
+                client.soTimeout = REJECT_TIMEOUT_MS
+                val input = client.getInputStream()
+                val out = client.getOutputStream()
+                if (isSocks) {
+                    // Finish the greeting so the client can read a proper failure reply.
+                    if (input.read() == 5) {
+                        val n = input.read()
+                        if (n > 0 && readExactBytes(input, n) != null) {
+                            out.write(byteArrayOf(0x05, 0x00))
+                            out.flush()
+                            // Consume the whole request so closing doesn't reset the reply.
+                            val req = readExactBytes(input, 4)
+                            when (req?.get(3)?.toInt()) {
+                                0x01 -> readExactBytes(input, 6)
+                                0x04 -> readExactBytes(input, 18)
+                                0x03 -> input.read().takeIf { it > 0 }?.let { readExactBytes(input, it + 2) }
+                            }
+                            sendSocksReply(out, 0x01) // General failure
+                        }
+                    }
+                } else {
+                    readHttpHeaderBlock(input)
+                    writeHttpError(out, 503, "Service Unavailable")
+                }
+            } catch (_: Throwable) {
+                // Best effort.
+            } finally {
+                runCatching { client.close() }
+            }
+        }
+        try {
+            rejecter.execute(task)
+        } catch (_: RejectedExecutionException) {
+            runCatching { client.close() }
+        }
+    }
+
+    /**
+     * Consults the policy. Returns null to proceed, else the refusal. [ClientPolicy.AllowAll]
+     * costs one identity check. A throwing policy fails open, like the defaults.
+     */
+    private fun policyRefusal(clientKey: String, host: String?, countHostBlock: Boolean = true): PolicyDecision? {
+        val policy = policyProvider()
+        if (policy === ClientPolicy.AllowAll) return null
+        val decision = runCatching { policy.decide(clientKey, host) }.getOrNull() ?: return null
+        if (decision == PolicyDecision.ALLOW) return null
+        if (decision == PolicyDecision.BLOCK_HOST && countHostBlock) {
+            blockedHosts.incrementAndGet()
+            clientUsage.computeIfAbsent(clientKey) { ClientUsage() }.blocked.incrementAndGet()
+        }
+        return decision
+    }
+
+    private fun writePolicyRefusal(out: OutputStream, decision: PolicyDecision) {
+        val message = when (decision) {
+            PolicyDecision.BLOCK_DEVICE -> "This device is paused by the phone owner"
+            PolicyDecision.CAP_REACHED -> "Daily data limit reached"
+            else -> "Blocked by the TetherX ad blocker"
+        }
+        val html = "<!doctype html><html><head><meta charset=\"utf-8\">" +
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+            "<title>$message</title></head>" +
+            "<body style=\"font-family:system-ui,sans-serif;padding:24px;text-align:center\">" +
+            "<h2>$message</h2><p style=\"opacity:.7\">TetherX</p></body></html>"
+        writeHttpResponse(out, "HTTP/1.1 403 Forbidden", "text/html; charset=utf-8", html.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun handleHttpClient(client: Socket, clientKey: String) {
         val rawIn = client.getInputStream()
         val rawOut = client.getOutputStream()
         val headerText = readHttpHeaderBlock(rawIn) ?: return
@@ -344,6 +499,10 @@ class StandaloneProxyServer(
                 return
             }
             val (host, port) = hostPort
+            policyRefusal(clientKey, host)?.let {
+                writePolicyRefusal(rawOut, it)
+                return
+            }
             val connectOutbound = outboundNetworkProvider()
             if (connectOutbound == null) {
                 writeHttpError(rawOut, 503, "Service Unavailable")
@@ -395,6 +554,10 @@ class StandaloneProxyServer(
             return
         }
         val (host, port, requestPath) = parsedTarget
+        policyRefusal(clientKey, host)?.let {
+            writePolicyRefusal(rawOut, it)
+            return
+        }
         val outbound = outboundNetworkProvider()
         if (outbound == null) {
             writeHttpError(rawOut, 503, "Service Unavailable")
@@ -451,7 +614,7 @@ class StandaloneProxyServer(
         }
     }
 
-    private fun handleSocksClient(client: Socket) {
+    private fun handleSocksClient(client: Socket, clientKey: String) {
         val rawIn = client.getInputStream()
         val rawOut = client.getOutputStream()
 
@@ -497,7 +660,7 @@ class StandaloneProxyServer(
         val port = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
 
         if (cmd == 0x03) {
-            handleSocksUdpAssociate(client, rawIn, rawOut)
+            handleSocksUdpAssociate(client, clientKey, rawIn, rawOut)
             return
         }
         if (cmd != 0x01) {
@@ -506,6 +669,10 @@ class StandaloneProxyServer(
         }
         if (port !in 1..65535 || host.isBlank()) {
             sendSocksReply(rawOut, 0x01)
+            return
+        }
+        if (policyRefusal(clientKey, host) != null) {
+            sendSocksReply(rawOut, 0x02) // Connection not allowed by ruleset
             return
         }
 
@@ -537,7 +704,12 @@ class StandaloneProxyServer(
      * connection may use the relay, and the association ends when that connection closes.
      * Fragmented datagrams (FRAG != 0) are dropped, as the RFC allows.
      */
-    private fun handleSocksUdpAssociate(client: Socket, rawIn: InputStream, rawOut: OutputStream) {
+    private fun handleSocksUdpAssociate(client: Socket, clientKey: String, rawIn: InputStream, rawOut: OutputStream) {
+        val refusal = policyRefusal(clientKey, null, countHostBlock = false)
+        if (refusal == PolicyDecision.BLOCK_DEVICE || refusal == PolicyDecision.CAP_REACHED) {
+            sendSocksReply(rawOut, 0x02) // Connection not allowed by ruleset
+            return
+        }
         val outbound = outboundNetworkProvider()
         if (outbound == null) {
             sendSocksReply(rawOut, 0x03) // Network unreachable
@@ -582,6 +754,7 @@ class StandaloneProxyServer(
             rawOut.write(reply)
             rawOut.flush()
 
+            try {
             // Client -> internet.
             pool.execute {
                 val buf = ByteArray(UDP_BUFFER_SIZE)
@@ -596,6 +769,14 @@ class StandaloneProxyServer(
                     if (clientUdpPort.get() == 0) clientUdpPort.compareAndSet(0, pkt.port)
                     if (pkt.port != clientUdpPort.get()) continue
                     val parsed = parseSocksUdpHeader(buf, pkt.length) ?: continue
+                    val policy = policyProvider()
+                    if (policy !== ClientPolicy.AllowAll) {
+                        // Each destination is checked; refused or over-rate datagrams are dropped.
+                        val dest = parsed.host ?: parsed.address?.hostAddress
+                        if (policyRefusal(clientKey, dest, countHostBlock = false) != null) continue
+                        val rate = runCatching { policy.bytesPerSecondLimit(clientKey) }.getOrDefault(0L)
+                        if (!rateLimiter.tryAcquire(clientKey, true, pkt.length - parsed.headerLength, rate)) continue
+                    }
                     val target = if (parsed.host != null) {
                         resolved[parsed.host] ?: runCatching {
                             outbound.resolveAllByName(parsed.host)
@@ -625,6 +806,11 @@ class StandaloneProxyServer(
                     }
                     val port = clientUdpPort.get()
                     if (port == 0) continue
+                    val policy = policyProvider()
+                    if (policy !== ClientPolicy.AllowAll) {
+                        val rate = runCatching { policy.bytesPerSecondLimit(clientKey) }.getOrDefault(0L)
+                        if (!rateLimiter.tryAcquire(clientKey, false, pkt.length, rate)) continue
+                    }
                     val out = buildSocksUdpDatagram(pkt.address, pkt.port, buf, pkt.length)
                     runCatching {
                         relay.send(DatagramPacket(out, out.size, clientAddr, port))
@@ -632,6 +818,9 @@ class StandaloneProxyServer(
                         usage?.rx?.addAndGet(pkt.length.toLong())
                     }
                 }
+            }
+            } catch (_: RejectedExecutionException) {
+                return // finally closes both sockets, which stops a pump that did start
             }
 
             // The association lives as long as the TCP control connection.
@@ -675,6 +864,9 @@ class StandaloneProxyServer(
 
     private fun relayBidirectional(client: Socket, upstream: Socket, closeOnDownstreamEof: Boolean = false) {
         val pool = executor ?: return
+        // Handshake is done; a tunnel may legitimately sit idle (push channels, SSH).
+        runCatching { client.soTimeout = 0 }
+        val clientKey = client.inetAddress?.let { displayHost(it) }
         val usage = usageFor(client.inetAddress)
         usage?.active?.incrementAndGet()
         activeConnections.incrementAndGet()
@@ -686,9 +878,10 @@ class StandaloneProxyServer(
             val upOut = upstream.getOutputStream()
 
             val done = AtomicBoolean(false)
-            val downstreamTask = pool.submit {
+            val downstreamTask = try {
+                pool.submit {
                 try {
-                    copyStream(upIn, clientOut, rxBytes, usage?.rx)
+                    copyStream(upIn, clientOut, rxBytes, usage?.rx, clientKey, upload = false)
                 } finally {
                     done.set(true)
                     if (closeOnDownstreamEof) {
@@ -699,9 +892,12 @@ class StandaloneProxyServer(
                         runCatching { upstream.shutdownInput() }
                     }
                 }
+                }
+            } catch (_: RejectedExecutionException) {
+                return
             }
             try {
-                copyStream(clientIn, upOut, txBytes, usage?.tx)
+                copyStream(clientIn, upOut, txBytes, usage?.tx, clientKey, upload = true)
             } finally {
                 runCatching { upstream.shutdownOutput() }
                 runCatching { client.shutdownInput() }
@@ -714,17 +910,40 @@ class StandaloneProxyServer(
         }
     }
 
-    private fun copyStream(input: InputStream, output: OutputStream, counter: AtomicLong, perClient: AtomicLong? = null) {
+    private fun copyStream(
+        input: InputStream,
+        output: OutputStream,
+        counter: AtomicLong,
+        perClient: AtomicLong? = null,
+        clientKey: String? = null,
+        upload: Boolean = false,
+    ) {
         val buf = copyBuffer.get()!!
+        var nextPolicyCheckNs = System.nanoTime() + POLICY_RECHECK_NS
         while (running.get()) {
+            // AllowAll is the zero-overhead path: one identity check per chunk.
+            val policy = policyProvider()
+            val key = if (policy === ClientPolicy.AllowAll) null else clientKey
+            val rate = if (key != null) runCatching { policy.bytesPerSecondLimit(key) }.getOrDefault(0L) else 0L
+            val want = if (rate > 0L) RateLimiter.chunkFor(rate, buf.size) else buf.size
             val read = try {
-                input.read(buf)
+                input.read(buf, 0, want)
             } catch (_: SocketTimeoutException) {
                 continue
             } catch (_: IOException) {
                 -1
             }
             if (read <= 0) break
+            if (key != null) {
+                val now = System.nanoTime()
+                if (now - nextPolicyCheckNs >= 0L) {
+                    nextPolicyCheckNs = now + POLICY_RECHECK_NS
+                    // Pausing a device or hitting its cap also ends tunnels already open.
+                    val d = policyRefusal(key, null, countHostBlock = false)
+                    if (d == PolicyDecision.BLOCK_DEVICE || d == PolicyDecision.CAP_REACHED) break
+                }
+                if (rate > 0L && !rateLimiter.acquire(key, upload, read, rate) { running.get() }) break
+            }
             try {
                 output.write(buf, 0, read)
                 output.flush()
