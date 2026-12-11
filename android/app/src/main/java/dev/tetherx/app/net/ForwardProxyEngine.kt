@@ -152,6 +152,7 @@ class ForwardProxyEngine(
         const val STATUS_ERROR = 1L
 
         const val DEFAULT_UDP_IDLE_TIMEOUT_MS = 60_000L
+        const val DNS_UDP_IDLE_TIMEOUT_MS = 5_000L
         const val DEFAULT_WINDOW_RETRY_DELAY_MS = 20L
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val ICMP_TIMEOUT_MS = 2_000
@@ -178,10 +179,28 @@ class ForwardProxyEngine(
         private const val ICMP6_ECHO_REQUEST = 128
         private const val ICMP6_ECHO_REPLY = 129
 
+        /** Two threads per TCP stream (reader + writer): 1024 threads = 512 concurrent streams. */
+        const val MAX_TCP_THREADS = 1024
+        /** One reader thread per UDP flow. */
+        const val MAX_UDP_THREADS = 384
+        private const val RELAY_THREAD_STACK_BYTES = 256L * 1024L
+
+        private fun boundedPool(max: Int, prefix: String): ExecutorService =
+            ThreadPoolExecutor(
+                0,
+                max,
+                30L,
+                TimeUnit.SECONDS,
+                java.util.concurrent.SynchronousQueue(),
+                daemonFactory(prefix),
+                ThreadPoolExecutor.AbortPolicy(),
+            )
+
         private fun daemonFactory(prefix: String): ThreadFactory {
             val counter = AtomicInteger(1)
             return ThreadFactory { runnable ->
-                Thread(runnable, "$prefix-${counter.getAndIncrement()}").apply {
+                // Small stacks: relay loops keep their buffers on the heap (ThreadLocal).
+                Thread(null, runnable, "$prefix-${counter.getAndIncrement()}", RELAY_THREAD_STACK_BYTES).apply {
                     isDaemon = true
                 }
             }
@@ -378,8 +397,11 @@ class ForwardProxyEngine(
     private val tcpStreams = ConcurrentHashMap<Int, TcpStream>()
     private val udpFlows = ConcurrentHashMap<Int, UdpFlow>()
 
-    private val tcpExecutor: ExecutorService = Executors.newCachedThreadPool(daemonFactory("tx-fwd-tcp"))
-    private val udpExecutor: ExecutorService = Executors.newCachedThreadPool(daemonFactory("tx-fwd-udp"))
+    // Bounded: unbounded cached pools grew to ~6,400 threads during reconnect bursts; every
+    // GC then had to suspend them all and the UI froze (ANR). When full, new streams/flows are
+    // refused (RejectedExecutionException -> existing onFailure paths reply error / close).
+    private val tcpExecutor: ExecutorService = boundedPool(MAX_TCP_THREADS, "tx-fwd-tcp")
+    private val udpExecutor: ExecutorService = boundedPool(MAX_UDP_THREADS, "tx-fwd-udp")
     private val udpSendExecutor: ExecutorService = Executors.newSingleThreadExecutor(daemonFactory("tx-fwd-udp-tx"))
     private val icmpExecutor: ExecutorService = ThreadPoolExecutor(
         2,
@@ -784,7 +806,7 @@ class ForwardProxyEngine(
                 try {
                     flow.socket.receive(pkt)
                 } catch (_: SocketTimeoutException) {
-                    if (udpIdleTimeoutMs > 0L && clockMs() - flow.lastActivityMs.get() >= udpIdleTimeoutMs) {
+                    if (udpIdleTimeoutMs > 0L && clockMs() - flow.lastActivityMs.get() >= idleTimeoutFor(flow)) {
                         return
                     }
                     continue
@@ -810,13 +832,18 @@ class ForwardProxyEngine(
         }
     }
 
+    /** DNS flows are one query/answer; holding their reader thread for the full idle timeout
+     *  is what piles up threads in lookup bursts. */
+    private fun idleTimeoutFor(flow: UdpFlow): Long =
+        if (flow.dstPort == 53) minOf(udpIdleTimeoutMs, DNS_UDP_IDLE_TIMEOUT_MS) else udpIdleTimeoutMs
+
     fun evictIdleUdpFlows(nowMs: Long = clockMs()) {
         if (udpIdleTimeoutMs <= 0L) return
         val it = udpFlows.entries.iterator()
         while (it.hasNext()) {
             val entry = it.next()
             val flow = entry.value
-            if (flow.closed.get() || nowMs - flow.lastActivityMs.get() >= udpIdleTimeoutMs) {
+            if (flow.closed.get() || nowMs - flow.lastActivityMs.get() >= idleTimeoutFor(flow)) {
                 if (udpFlows.remove(entry.key, flow)) {
                     flow.close()
                 }
