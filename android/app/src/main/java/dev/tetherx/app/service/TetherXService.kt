@@ -48,6 +48,7 @@ import dev.tetherx.app.net.HostBlocklist
 import dev.tetherx.app.net.ProxyPolicyEngine
 import dev.tetherx.app.net.StandaloneProxyServer
 import dev.tetherx.app.net.StandaloneProxyStats
+import dev.tetherx.app.net.WifiCredentials
 import dev.tetherx.app.proto.TxProto
 import dev.tetherx.app.transport.AdbTransportListener
 import dev.tetherx.app.transport.AoaTransportHandler
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -646,7 +648,8 @@ class TetherXService : VpnService() {
     private val wirelessEnabled = AtomicBoolean(false)
     private val wifiDirectHotspotEnabled = AtomicBoolean(false)
     private val cellularHoldRegistered = AtomicBoolean(false)
-    private var latestWifiDirectInfo = WifiDirectInfo()
+    // Read by proxy pool threads (PAC host, setup page credentials).
+    @Volatile private var latestWifiDirectInfo = WifiDirectInfo()
     private var lastStandaloneRxBytes: Long = 0L
     private var lastStandaloneTxBytes: Long = 0L
     private var statsTickCount: Long = 0L
@@ -1275,7 +1278,21 @@ class TetherXService : VpnService() {
         // Guests can't reach the phone itself, other guests or private LANs. Escape hatch (code
         // only): DestinationGuard(allowLocalNetworkDestinations = true); enabled = false turns it off.
         destinationGuard = DestinationGuard(),
+        wifiCredentialsProvider = {
+            latestWifiDirectInfo.takeIf { it.ssid.isNotBlank() }?.let { WifiCredentials(it.ssid, it.passphrase) }
+        },
+        apkFileProvider = ::shareableApkFile,
     )
+
+    /**
+     * This app's APK for the setup page's `/tetherx.apk`. Null for split installs (from an
+     * app bundle): base.apk alone wouldn't install on the other device.
+     */
+    private fun shareableApkFile(): File? {
+        val info = applicationInfo ?: return null
+        if (!info.splitSourceDirs.isNullOrEmpty()) return null
+        return info.sourceDir?.let(::File)
+    }
 
     private fun startWifiDirectHotspot() {
         if (!wifiDirectHotspotEnabled.compareAndSet(false, true)) {

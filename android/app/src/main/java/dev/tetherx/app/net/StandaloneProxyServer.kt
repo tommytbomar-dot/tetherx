@@ -1,6 +1,7 @@
 package dev.tetherx.app.net
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -81,6 +82,10 @@ class StandaloneProxyServer(
     private val localAddressFilter: (InetAddress) -> Boolean = ::isAllowedLocalAddress,
     /** Upstream socket for SOCKS UDP relays (bound to the outbound network after creation). */
     private val datagramSocketFactory: () -> DatagramSocket = { DatagramSocket() },
+    /** Wi-Fi Direct name + password for the setup page and Apple profile; null until the group is up. */
+    private val wifiCredentialsProvider: () -> WifiCredentials? = { null },
+    /** This app's own APK for `/tetherx.apk`, or null when it can't be shared. Called on a pool thread. */
+    private val apkFileProvider: () -> File? = { null },
 ) {
     companion object {
         const val DEFAULT_HTTP_PORT = 8282
@@ -580,7 +585,9 @@ class StandaloneProxyServer(
             return
         }
 
-        val cleanPath = localPagePath(target, headers)
+        // Requests for this server itself: origin-form, or absolute-form naming this host and
+        // port (sent by devices whose proxy is already the phone). Anything else is proxied.
+        val cleanPath = SetupRoutes.localPath(target, boundHttpPort, ::isSelfHost) ?: target.substringBefore('?')
         if (method == "GET" && (cleanPath == "/proxy.pac" || cleanPath == "/wpad.dat")) {
             val pacBody = buildPacScript(pacHostProvider().ifBlank { DEFAULT_PAC_HOST }, boundHttpPort, boundSocksPort)
             writeHttpResponse(
@@ -591,7 +598,7 @@ class StandaloneProxyServer(
             )
             return
         }
-        if (method == "GET" && (cleanPath == "/" || cleanPath == "/status")) {
+        if (method == "GET" && cleanPath == "/status") {
             val host = pacHostProvider().ifBlank { DEFAULT_PAC_HOST }
             val html = buildInfoPage(host, boundHttpPort, boundSocksPort)
             writeHttpResponse(
@@ -602,6 +609,7 @@ class StandaloneProxyServer(
             )
             return
         }
+        if (serveSetupRoute(method, cleanPath, headers, rawOut)) return
 
         val parsedTarget = parseHttpProxyTarget(target, headers)
         if (parsedTarget == null) {
@@ -673,6 +681,37 @@ class StandaloneProxyServer(
             activeSockets.remove(upstream)
             runCatching { upstream.close() }
         }
+    }
+
+    private fun isSelfHost(host: String): Boolean =
+        host == DEFAULT_PAC_HOST || host == "127.0.0.1" || host == "localhost" ||
+            host == runCatching { pacHostProvider() }.getOrNull()?.lowercase(Locale.US)
+
+    /** One-tap setup page, Apple profile, scripts and APK (see [SetupRoutes]). True if answered. */
+    private fun serveSetupRoute(
+        method: String,
+        path: String,
+        headers: List<Pair<String, String>>,
+        out: OutputStream,
+    ): Boolean {
+        val reply = SetupRoutes.route(
+            method = method,
+            path = path,
+            userAgent = headers.firstOrNull { it.first.equals("user-agent", ignoreCase = true) }?.second,
+            network = {
+                val creds = runCatching { wifiCredentialsProvider() }.getOrNull()
+                SetupNetwork(
+                    ssid = creds?.ssid.orEmpty(),
+                    passphrase = creds?.passphrase.orEmpty(),
+                    host = pacHostProvider().ifBlank { DEFAULT_PAC_HOST },
+                    httpPort = boundHttpPort,
+                    socksPort = boundSocksPort,
+                )
+            },
+            apkFile = apkFileProvider,
+        ) ?: return false
+        runCatching { reply.writeTo(out, headOnly = method == "HEAD") }
+        return true
     }
 
     private fun handleSocksClient(client: Socket, clientKey: String) {
@@ -1147,24 +1186,6 @@ class StandaloneProxyServer(
         val (host, port) = parseHostPort(hostHeader, defaultPort = 80) ?: return null
         val path = if (target.startsWith("/")) target else "/$target"
         return Triple(host, port, path)
-    }
-
-    /**
-     * Path of a request for one of the phone's own pages (setup page, PAC): origin-form
-     * (`GET /proxy.pac`), or absolute-form aimed at this proxy, which is what a guest that already
-     * uses the proxy sends for `http://192.168.49.1:8282/`. Those are served here, never
-     * forwarded (the destination guard would refuse the phone's own address). Otherwise the
-     * target minus its query, which matches no local page for absolute-form requests.
-     */
-    private fun localPagePath(target: String, headers: List<Pair<String, String>>): String {
-        val plain = target.substringBefore('?')
-        if (!target.startsWith("http://", ignoreCase = true)) return plain
-        val (host, port, path) = parseHttpProxyTarget(target, headers) ?: return plain
-        val self = port == boundHttpPort && (
-            host == DEFAULT_PAC_HOST || host == "127.0.0.1" ||
-                host.equals("localhost", ignoreCase = true) || host == pacHostProvider()
-            )
-        return if (self) path.substringBefore('?') else plain
     }
 
     private fun formatHostHeader(host: String): String =

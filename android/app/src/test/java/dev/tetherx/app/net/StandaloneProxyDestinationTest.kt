@@ -287,7 +287,10 @@ class StandaloneProxyDestinationTest {
     fun setupPageThroughTheProxyIsServedLocally() {
         val p = startProxy()
         val page = httpGet(p, "http://192.168.49.1:${p.boundHttpPort}/")
-        assertTrue(page, page.startsWith("HTTP/1.1 200") && page.contains("TetherX phone proxy is running"))
+        // "/" is the one-tap setup page; the old info page lives at /status.
+        assertTrue(page, page.startsWith("HTTP/1.1 200") && page.contains("<title>TetherX setup</title>"))
+        val status = httpGet(p, "http://192.168.49.1:${p.boundHttpPort}/status")
+        assertTrue(status, status.startsWith("HTTP/1.1 200") && status.contains("TetherX phone proxy is running"))
         val pac = httpGet(p, "http://192.168.49.1:${p.boundHttpPort}/proxy.pac")
         assertTrue(pac.contains("application/x-ns-proxy-autoconfig"))
         // Any other path on the phone itself is a refused destination, not a self-loop.
