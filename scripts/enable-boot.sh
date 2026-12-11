@@ -11,7 +11,8 @@
 #    starts at boot is one your phone already trusts (no "Allow USB debugging?" prompt, and no
 #    unauthorized device when nobody is logged in yet).
 # 2. Points the service's HOME at its state directory, where that key lives.
-# 3. Enables the system service at boot and disables the per-user daemon, so the two never
+# 3. Copies your TetherX Pro license (if you have one) to the system service's config.
+# 4. Enables the system service at boot and disables the per-user daemon, so the two never
 #    start together and fight over the phone.
 set -eu
 
@@ -51,6 +52,15 @@ cat > /etc/systemd/system/tetherx.service.d/boot.conf <<EOF
 [Service]
 Environment=HOME=$STATE
 EOF
+
+# Owner's Pro license (if any): the system daemon reads /etc/tetherx/license.key, not the copy in
+# the owner's ~/.config, so Wireless Mode and failover stay unlocked for the system service too.
+LIC="$OWNER_HOME/.config/tetherx/license.key"
+if [ -f "$LIC" ]; then
+    install -d -o tetherx -g tetherx -m 0755 /etc/tetherx
+    install -o tetherx -g tetherx -m 0600 "$LIC" /etc/tetherx/license.key
+    echo "Pro license copied for the system service."
+fi
 
 systemctl daemon-reload            # reloads unit files only; running services are untouched
 systemctl enable tetherx.service   # start at boot; does not restart it now
