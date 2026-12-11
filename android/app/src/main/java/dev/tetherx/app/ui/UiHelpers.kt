@@ -65,6 +65,20 @@ data class HeroStatusCopy(
 
 fun heroStatusCopy(state: ServiceState): HeroStatusCopy {
     val mode = TetherXService.normalizeMode(state.mode) ?: "forward"
+    if (!state.connected && state.wifiDirectHotspotEnabled) {
+        return if (state.wifiDirectActive) {
+            val host = state.wifiDirectHost.ifBlank { "192.168.49.1" }
+            HeroStatusCopy(
+                headline = "Wi-Fi Direct Active (Phone Only)",
+                subtext = "Sharing phone data via ${state.wifiDirectSsid.ifBlank { "Wi-Fi Direct" }} • Proxy $host:${state.wifiDirectHttpProxyPort}",
+            )
+        } else {
+            HeroStatusCopy(
+                headline = "Starting Wi-Fi Direct...",
+                subtext = "Creating standalone Wi-Fi Direct network on this phone",
+            )
+        }
+    }
     return when (state.status.lowercase(Locale.US)) {
         "active" -> when (mode) {
             "forward" -> HeroStatusCopy(
@@ -121,9 +135,9 @@ fun heroStatusCopy(state: ServiceState): HeroStatusCopy {
 
 fun isHotspotBypassActive(state: ServiceState): Boolean {
     val mode = TetherXService.normalizeMode(state.mode) ?: "forward"
-    return state.connected &&
-        state.physicalNetworkAvailable &&
-        (mode == "forward" || mode == "both")
+    val tunnelConnected = state.connected && (mode == "forward" || mode == "both")
+    val standaloneActive = state.wifiDirectHotspotEnabled && state.wifiDirectActive
+    return state.physicalNetworkAvailable && (tunnelConnected || standaloneActive)
 }
 
 fun shouldPromptVpnPermission(

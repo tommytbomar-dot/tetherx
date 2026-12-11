@@ -1,11 +1,20 @@
 package dev.tetherx.app.transport
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class LocalWirelessEndpoint(
@@ -18,22 +27,54 @@ data class WifiDirectInfo(
     val ssid: String = "",
     val passphrase: String = "",
     val ownerIp: String = "",
+    val clientCount: Int = 0,
+    val clients: List<String> = emptyList(),
+    val frequencyMhz: Int = 0,
     val error: String? = null,
 )
 
 /**
  * Unrooted Wi-Fi Direct Group Owner lifecycle controller using Android [WifiP2pManager].
- * When active, creates a local P2P group (`DIRECT-...`) on `192.168.49.1` so a laptop can
- * associate wirelessly without Android's metered Mobile Hotspot toggle.
+ *
+ * When started, configures a persistent `DIRECT-TX-...` WPA2 group (on API 29+, falling
+ * back cleanly to legacy `createGroup` on older OEM builds) on `192.168.49.1` so any
+ * device can connect directly without requiring a laptop or Android's Mobile Hotspot toggle.
  */
 class WifiDirectController(
     private val context: Context,
     private val onInfoChanged: (WifiDirectInfo) -> Unit,
 ) {
+    private val appContext = context.applicationContext
     private val manager: WifiP2pManager? =
-        runCatching { context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager }.getOrNull()
+        runCatching { appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager }.getOrNull()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var channel: WifiP2pManager.Channel? = null
     private val started = AtomicBoolean(false)
+    private val receiverRegistered = AtomicBoolean(false)
+
+    private val p2pReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (!started.get()) return
+            when (intent?.action) {
+                WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION,
+                WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION -> requestGroupSnapshot()
+                WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
+                    val state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1)
+                    if (state == WifiP2pManager.WIFI_P2P_STATE_DISABLED) {
+                        onInfoChanged(
+                            WifiDirectInfo(
+                                active = false,
+                                ownerIp = firstNonLoopbackIpv4(),
+                                error = "Turn on Wi-Fi on this phone to enable Wi-Fi Direct",
+                            ),
+                        )
+                    } else if (state == WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
+                        requestGroupSnapshot()
+                    }
+                }
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun startGroup() {
@@ -42,7 +83,7 @@ class WifiDirectController(
             onInfoChanged(WifiDirectInfo(active = false, ownerIp = firstNonLoopbackIpv4(), error = "Wi-Fi Direct unsupported"))
             return
         }
-        val ch = channel ?: mgr.initialize(context.applicationContext, context.mainLooper, null)?.also {
+        val ch = channel ?: mgr.initialize(appContext, Looper.getMainLooper(), null)?.also {
             channel = it
         }
         if (ch == null) {
@@ -50,31 +91,86 @@ class WifiDirectController(
             return
         }
         started.set(true)
+        registerP2pReceiver()
+
+        val (savedSsid, savedPass) = loadOrCreateCredentials()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val config = runCatching {
+                WifiP2pConfig.Builder()
+                    .setNetworkName(savedSsid)
+                    .setPassphrase(savedPass)
+                    .enablePersistentMode(true)
+                    // 2.4 GHz so older TVs, consoles and 2.4-only laptops can see the
+                    // network. If the radio refuses, createGroup fails and we fall back to
+                    // the legacy auto-band group below.
+                    .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+                    .build()
+            }.getOrNull()
+
+            if (config != null) {
+                mgr.createGroup(
+                    ch,
+                    config,
+                    object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            scheduleSnapshotBurst()
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            handleCreateFailureOrLegacyFallback(mgr, ch, reason, allowLegacyFallback = true)
+                        }
+                    },
+                )
+                return
+            }
+        }
+        startLegacyGroup(mgr, ch)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLegacyGroup(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
         mgr.createGroup(
             ch,
             object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    requestGroupSnapshot()
+                    scheduleSnapshotBurst()
                 }
 
                 override fun onFailure(reason: Int) {
-                    // Group may already exist from a prior request; check requestGroupInfo first.
-                    mgr.requestGroupInfo(ch) { group ->
-                        if (group != null && !group.networkName.isNullOrBlank()) {
-                            emitGroup(group)
-                        } else {
-                            onInfoChanged(
-                                WifiDirectInfo(
-                                    active = false,
-                                    ownerIp = firstNonLoopbackIpv4(),
-                                    error = p2pErrorMessage(reason),
-                                ),
-                            )
-                        }
-                    }
+                    handleCreateFailureOrLegacyFallback(mgr, ch, reason, allowLegacyFallback = false)
                 }
             },
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleCreateFailureOrLegacyFallback(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        reason: Int,
+        allowLegacyFallback: Boolean,
+    ) {
+        mgr.requestGroupInfo(ch) { group ->
+            if (group != null && !group.networkName.isNullOrBlank()) {
+                emitGroup(group)
+            } else if (allowLegacyFallback) {
+                startLegacyGroup(mgr, ch)
+            } else {
+                onInfoChanged(
+                    WifiDirectInfo(
+                        active = false,
+                        ownerIp = firstNonLoopbackIpv4(),
+                        error = p2pErrorMessage(reason),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun scheduleSnapshotBurst() {
+        requestGroupSnapshot()
+        mainHandler.postDelayed({ if (started.get()) requestGroupSnapshot() }, 600L)
+        mainHandler.postDelayed({ if (started.get()) requestGroupSnapshot() }, 1_800L)
     }
 
     @SuppressLint("MissingPermission")
@@ -82,7 +178,7 @@ class WifiDirectController(
         val mgr = manager ?: return
         val ch = channel ?: return
         mgr.requestGroupInfo(ch) { group ->
-            if (group != null) {
+            if (group != null && !group.networkName.isNullOrBlank()) {
                 emitGroup(group)
             }
         }
@@ -91,6 +187,8 @@ class WifiDirectController(
     @SuppressLint("MissingPermission")
     fun stopGroup() {
         started.set(false)
+        mainHandler.removeCallbacksAndMessages(null)
+        unregisterP2pReceiver()
         val mgr = manager
         val ch = channel
         if (mgr != null && ch != null) {
@@ -99,25 +197,103 @@ class WifiDirectController(
         onInfoChanged(WifiDirectInfo())
     }
 
+    private fun registerP2pReceiver() {
+        if (!receiverRegistered.compareAndSet(false, true)) return
+        val filter = IntentFilter().apply {
+            addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
+            addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+            addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(appContext, p2pReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.onFailure {
+            receiverRegistered.set(false)
+        }
+    }
+
+    private fun unregisterP2pReceiver() {
+        if (!receiverRegistered.compareAndSet(true, false)) return
+        runCatching { appContext.unregisterReceiver(p2pReceiver) }
+    }
+
+    private fun loadOrCreateCredentials(): Pair<String, String> {
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existingSsid = prefs.getString(KEY_SSID, "").orEmpty()
+        val existingPass = prefs.getString(KEY_PASSPHRASE, "").orEmpty()
+        if (existingSsid.startsWith("DIRECT-") && existingPass.length >= 8) {
+            return existingSsid to existingPass
+        }
+        val ssid = normalizeDirectSsid("DIRECT-TX-TetherX")
+        val pass = generateReadablePassphrase()
+        prefs.edit().putString(KEY_SSID, ssid).putString(KEY_PASSPHRASE, pass).apply()
+        return ssid to pass
+    }
+
     private fun emitGroup(group: WifiP2pGroup) {
-        val p2pIp = firstP2pIpv4().ifBlank { "192.168.49.1" }
+        val p2pIp = firstP2pIpv4().ifBlank { DEFAULT_OWNER_IP }
+        val connectedClients = group.clientList.orEmpty().map { dev ->
+            dev.deviceName?.takeIf { it.isNotBlank() } ?: dev.deviceAddress.orEmpty()
+        }.filter { it.isNotBlank() }
+        val freq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { group.frequency }.getOrDefault(0)
+        } else {
+            0
+        }
         onInfoChanged(
             WifiDirectInfo(
                 active = true,
                 ssid = group.networkName.orEmpty(),
                 passphrase = group.passphrase.orEmpty(),
                 ownerIp = p2pIp,
+                clientCount = connectedClients.size,
+                clients = connectedClients,
+                frequencyMhz = freq,
                 error = null,
             ),
         )
     }
 
     companion object {
+        const val DEFAULT_OWNER_IP = "192.168.49.1"
+        private const val PREFS_NAME = "tetherx_wifi_direct"
+        private const val KEY_SSID = "direct_ssid"
+        private const val KEY_PASSPHRASE = "direct_passphrase"
+        private const val PASSPHRASE_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
         private val HOTSPOT_IFACE_PREFIXES = listOf("ap_br_", "swlan", "softap", "ap0", "ap1")
         private val EXCLUDED_IFACE_PREFIXES = listOf(
             "rmnet", "v4-rmnet", "ccmni", "tun", "dummy", "wondertap",
             "lo", "sit", "gre", "ip6", "ip_vti", "ncm", "rndis", "usb",
         )
+
+        fun normalizeDirectSsid(raw: String): String {
+            val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
+            val body = if (Regex("^DIRECT-[A-Za-z0-9]{2}-.+").matches(cleaned)) {
+                cleaned
+            } else {
+                val suffix = cleaned.removePrefix("DIRECT-").trim('-').ifBlank { "TetherX" }
+                "DIRECT-TX-$suffix"
+            }
+            return body.take(32)
+        }
+
+        fun generateReadablePassphrase(length: Int = 12): String {
+            val targetLen = length.coerceIn(8, 63)
+            val rng = SecureRandom()
+            return buildString(targetLen) {
+                repeat(targetLen) {
+                    append(PASSPHRASE_ALPHABET[rng.nextInt(PASSPHRASE_ALPHABET.length)])
+                }
+            }
+        }
+
+        fun buildWifiQrPayload(ssid: String, passphrase: String): String {
+            fun esc(v: String): String = v
+                .replace("\\", "\\\\")
+                .replace(";", "\\;")
+                .replace(",", "\\,")
+                .replace(":", "\\:")
+            return "WIFI:T:WPA;S:${esc(ssid)};P:${esc(passphrase)};;"
+        }
 
         fun firstP2pIpv4(): String = collectUpIpv4Interfaces()
             .firstOrNull { (name, ip) -> name.startsWith("p2p") && isPrivateIpv4(ip) }
@@ -192,9 +368,9 @@ class WifiDirectController(
         }
 
         private fun p2pErrorMessage(reason: Int): String = when (reason) {
-            WifiP2pManager.BUSY -> "Wi-Fi Direct busy (using LAN IP if available)"
+            WifiP2pManager.BUSY -> "Wi-Fi Direct busy — toggle Wi-Fi off/on and retry"
             WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct unsupported on device"
-            else -> "Wi-Fi Direct group creation denied (using LAN IP if on Wi-Fi)"
+            else -> "Wi-Fi Direct permission or Wi-Fi radio unavailable"
         }
     }
 }

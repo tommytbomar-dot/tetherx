@@ -63,6 +63,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return cmdInstallDesktop(ctx, args[1:], stdout, stderr)
 	case "open":
 		return cmdOpen(ctx, args[1:], stdout, stderr)
+	case "gateway":
+		return cmdGateway(ctx, args[1:], stdout, stderr)
 	default:
 		printUsage(stderr)
 		return fmt.Errorf("unknown command %q", args[0])
@@ -90,6 +92,7 @@ Commands:
   setup-linux                                Install/inspect Linux systemd, udev, and PolicyKit setup
   install-desktop [--bin PATH] [--dry-run]   Install desktop app launcher, icon, and user systemd service
   open [--no-browser]                        Start daemon if needed and open TetherX desktop window
+  gateway <on|off|status> [--dry-run]        Share this computer's TetherX link with TVs/consoles over Wi-Fi
   version                                    Print TetherX version
 
 Global / Client Flags:

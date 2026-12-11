@@ -98,6 +98,29 @@ sudo systemctl enable --now tetherx
 
 ---
 
+## Wi-Fi Direct Hotspot + Phone Proxy (No Computer Software)
+
+Share the phone's cellular data with **any** device (tablet, laptop, TV, console) without installing TetherX on it and without Android's Mobile Hotspot toggle.
+
+1. In the TetherX Android app, turn on **Wi-Fi Direct Hotspot (Phone Only)**. The phone broadcasts a persistent `DIRECT-TX-...` WPA2 network on `192.168.49.1`.
+2. Join that network from the other device using the Wi-Fi name and password the app shows.
+3. Set that device's Wi-Fi proxy to one of:
+   - HTTP/HTTPS proxy `192.168.49.1:8282`
+   - Auto-proxy (PAC) `http://192.168.49.1:8282/proxy.pac`
+   - SOCKS5 `192.168.49.1:1081`
+
+The network runs on 2.4 GHz so older TVs and consoles can see it. For step-by-step setup on a given device (iPhone/iPad, Android, Windows, Mac, Linux, PlayStation, Switch, Fire TV/Android TV via ADB), open `http://192.168.49.1:8282` on that device. Roku, Xbox and most Samsung/LG smart TVs have no proxy setting and can't use this mode.
+
+The proxy opens every outbound connection on the phone's cellular `Network` and resolves DNS there too. It only accepts clients from the Wi-Fi Direct subnet (`192.168.49.0/24`) and loopback, so other people on a shared Wi-Fi network or on the carrier network can't use it as an open proxy. Traffic that doesn't go through the proxy (e.g. apps that ignore system proxy settings) will not be shared.
+
+---
+
+### Add a device, UDP, and the laptop gateway
+
+- **Add a device (phone app):** while the Wi-Fi Direct hotspot is on, pick TV, console, laptop, phone, travel router or other to see steps filled in with the live Wi-Fi name, password and proxy address.
+- **SOCKS5 UDP:** the phone's SOCKS5 server (`192.168.49.1:1081`) supports UDP ASSOCIATE as well as CONNECT, so a travel router running `hev-socks5-tunnel` can carry games, voice chat and QUIC for Roku, Xbox and smart TVs.
+- **`tetherx gateway on|off|status`:** shares this computer's TetherX link over its own Wi-Fi hotspot (NetworkManager shared mode, 2.4 GHz). `on` creates the hotspot if needed (`--password`), enables forwarding, adds the UFW route rule and starts it, skipping anything already in place and never restarting a running hotspot. `off` stops only the hotspot. Neither touches the TetherX daemon. Use `--dry-run` to see the commands.
+
 ## Building from Source
 
 ### Prerequisites

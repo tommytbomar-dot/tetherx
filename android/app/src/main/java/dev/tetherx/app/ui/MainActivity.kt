@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -115,6 +117,7 @@ private data class ReadinessState(
     val notificationsGranted: Boolean = true,
     val batteryExempt: Boolean = false,
     val localNetworkGranted: Boolean = true,
+    val wifiDirectGranted: Boolean = true,
 ) {
     val allReady: Boolean get() = vpnPrepared && notificationsGranted && batteryExempt
 }
@@ -173,6 +176,15 @@ class MainActivity : ComponentActivity() {
     ) {
         refreshReadiness()
         startWirelessMode()
+    }
+
+    private val wifiDirectPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        refreshReadiness()
+        if (hasWifiDirectPermission()) {
+            startWifiDirectHotspot()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -234,9 +246,16 @@ class MainActivity : ComponentActivity() {
                             stopWirelessMode()
                         }
                     },
-                    onCopyPairingUri = { uri ->
+                    onToggleWifiDirectHotspot = { enabled ->
+                        if (enabled) {
+                            requestAndStartWifiDirectHotspot()
+                        } else {
+                            stopWifiDirectHotspot()
+                        }
+                    },
+                    onCopyValue = { label, value ->
                         val cm = getSystemService(ClipboardManager::class.java)
-                        cm?.setPrimaryClip(ClipData.newPlainText("TetherX Pairing URI", uri))
+                        cm?.setPrimaryClip(ClipData.newPlainText(label, value))
                     },
                     onSelectMode = { mode ->
                         val normalized = TetherXService.normalizeMode(mode) ?: return@TetherXRootScreen
@@ -252,6 +271,7 @@ class MainActivity : ComponentActivity() {
                     onRequestNotificationPermission = { requestNotificationPermission() },
                     onRequestBatteryExemption = { requestBatteryExemption() },
                     onRequestLocalNetworkPermission = { requestLocalNetworkPermission() },
+                    onRequestWifiDirectPermission = { requestAndStartWifiDirectHotspot() },
                     onOpenDeveloperOptions = { openDeveloperOptions() },
                     onPolicySaved = { saved ->
                         policyState.value = saved
@@ -380,6 +400,44 @@ class MainActivity : ComponentActivity() {
         startService(intent)
     }
 
+    private fun requiredWifiDirectPermissions(): List<String> = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+
+    private fun hasWifiDirectPermission(): Boolean =
+        requiredWifiDirectPermissions().all { perm ->
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun requestAndStartWifiDirectHotspot() {
+        val missing = requiredWifiDirectPermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            wifiDirectPermissionsLauncher.launch(missing.toTypedArray())
+            return
+        }
+        startWifiDirectHotspot()
+    }
+
+    private fun startWifiDirectHotspot() {
+        val intent = Intent(this, TetherXService::class.java)
+            .setAction(TetherXService.ACTION_START_WIFI_DIRECT)
+            .putExtra(TetherXService.EXTRA_MODE, selectedModeState.value)
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun stopWifiDirectHotspot() {
+        if (!TetherXService.stateFlow.value.running) return
+        val intent = Intent(this, TetherXService::class.java)
+            .setAction(TetherXService.ACTION_STOP_WIFI_DIRECT)
+        startService(intent)
+    }
+
     private fun notifyServiceAction(action: String) {
         if (TetherXService.stateFlow.value.running) {
             startService(Intent(this, TetherXService::class.java).setAction(action))
@@ -462,6 +520,7 @@ class MainActivity : ComponentActivity() {
             notificationsGranted = notifOk,
             batteryExempt = batteryOk,
             localNetworkGranted = localNetworkOk,
+            wifiDirectGranted = hasWifiDirectPermission(),
         )
     }
 
@@ -496,12 +555,14 @@ private fun TetherXRootScreen(
     currentPolicy: SplitTunnelPolicy,
     onToggleService: () -> Unit,
     onToggleWireless: (Boolean) -> Unit,
-    onCopyPairingUri: (String) -> Unit,
+    onToggleWifiDirectHotspot: (Boolean) -> Unit,
+    onCopyValue: (String, String) -> Unit,
     onSelectMode: (String) -> Unit,
     onRequestVpnConsent: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onRequestLocalNetworkPermission: () -> Unit,
+    onRequestWifiDirectPermission: () -> Unit,
     onOpenDeveloperOptions: () -> Unit,
     onPolicySaved: (SplitTunnelPolicy) -> Unit,
 ) {
@@ -542,10 +603,11 @@ private fun TetherXRootScreen(
                     contentWindowInsets = embeddedContentInsets,
                     onToggleService = onToggleService,
                     onToggleWireless = onToggleWireless,
-                    onCopyPairingUri = { uri ->
-                        onCopyPairingUri(uri)
+                    onToggleWifiDirectHotspot = onToggleWifiDirectHotspot,
+                    onCopyValue = { label, value ->
+                        onCopyValue(label, value)
                         scope.launch {
-                            snackbarHostState.showSnackbar("Pairing command copied")
+                            snackbarHostState.showSnackbar("$label copied")
                         }
                     },
                     onSelectMode = onSelectMode,
@@ -553,6 +615,7 @@ private fun TetherXRootScreen(
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onRequestBatteryExemption = onRequestBatteryExemption,
                     onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
+                    onRequestWifiDirectPermission = onRequestWifiDirectPermission,
                     onOpenDeveloperOptions = onOpenDeveloperOptions,
                     onOpenSplitTunnel = { selectedTab = MainTab.SPLIT_TUNNEL },
                 )
@@ -597,12 +660,14 @@ private fun DashboardScreen(
     contentWindowInsets: WindowInsets,
     onToggleService: () -> Unit,
     onToggleWireless: (Boolean) -> Unit,
-    onCopyPairingUri: (String) -> Unit,
+    onToggleWifiDirectHotspot: (Boolean) -> Unit,
+    onCopyValue: (String, String) -> Unit,
     onSelectMode: (String) -> Unit,
     onRequestVpnConsent: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onRequestLocalNetworkPermission: () -> Unit,
+    onRequestWifiDirectPermission: () -> Unit,
     onOpenDeveloperOptions: () -> Unit,
     onOpenSplitTunnel: () -> Unit,
 ) {
@@ -644,6 +709,22 @@ private fun DashboardScreen(
                     serviceState = serviceState,
                     onToggleService = onToggleService,
                 )
+            }
+
+            item {
+                WifiDirectHotspotCard(
+                    serviceState = serviceState,
+                    wifiDirectGranted = readiness.wifiDirectGranted,
+                    onToggleWifiDirect = onToggleWifiDirectHotspot,
+                    onRequestWifiDirectPermission = onRequestWifiDirectPermission,
+                    onCopyValue = onCopyValue,
+                )
+            }
+
+            if (serviceState.wifiDirectHotspotEnabled) {
+                item {
+                    AddDeviceCard(serviceState = serviceState)
+                }
             }
 
             if (showReadinessBanner) {
@@ -700,11 +781,11 @@ private fun DashboardScreen(
                     localNetworkGranted = readiness.localNetworkGranted,
                     onToggleWireless = onToggleWireless,
                     onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
-                    onCopyPairingUri = onCopyPairingUri,
+                    onCopyPairingUri = { uri -> onCopyValue("Pairing URI", uri) },
                 )
             }
 
-            if (!serviceState.connected) {
+            if (!serviceState.connected && !serviceState.wifiDirectHotspotEnabled) {
                 item {
                     QuickSetupTipCard(onOpenDeveloperOptions = onOpenDeveloperOptions)
                 }
@@ -877,9 +958,10 @@ private fun HeroStatusCard(
     serviceState: ServiceState,
     onToggleService: () -> Unit,
 ) {
+    val standaloneActive = serviceState.wifiDirectHotspotEnabled && serviceState.wifiDirectActive
     val statusDotColor = when {
         serviceState.connected && serviceState.vpnConsentRequired -> MaterialTheme.colorScheme.tertiary
-        serviceState.connected -> MaterialTheme.colorScheme.secondary
+        serviceState.connected || standaloneActive -> MaterialTheme.colorScheme.secondary
         serviceState.running -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -989,7 +1071,7 @@ private fun HeroStatusCard(
                 )
             }
 
-            if (serviceState.connected) {
+            if (serviceState.connected || serviceState.wifiDirectHotspotEnabled) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1012,9 +1094,16 @@ private fun HeroStatusCard(
                     )
                     MetricTile(
                         icon = Icons.Rounded.Speed,
-                        label = "Ping",
-                        value = formatRttMs(serviceState.rttMs, serviceState.connected),
-                        subvalue = if (serviceState.vpnActive) "VPN up" else "Direct",
+                        label = if (serviceState.connected) "Ping" else "Devices",
+                        value = if (serviceState.connected) {
+                            formatRttMs(serviceState.rttMs, true)
+                        } else {
+                            "${serviceState.wifiDirectClientCount}"
+                        },
+                        subvalue = when {
+                            serviceState.connected -> if (serviceState.vpnActive) "VPN up" else "Direct"
+                            else -> "${serviceState.wifiDirectActiveConnections} active flows"
+                        },
                         tint = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier.weight(1f),
                     )
@@ -1245,6 +1334,224 @@ private fun ModeOptionTile(
 }
 
 @Composable
+private fun WifiDirectHotspotCard(
+    serviceState: ServiceState,
+    wifiDirectGranted: Boolean,
+    onToggleWifiDirect: (Boolean) -> Unit,
+    onRequestWifiDirectPermission: () -> Unit,
+    onCopyValue: (String, String) -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WifiTethering,
+                        contentDescription = null,
+                        tint = if (serviceState.wifiDirectActive) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Wi-Fi Direct Hotspot (Phone Only)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (serviceState.wifiDirectHotspotEnabled) {
+                                if (serviceState.wifiDirectActive) {
+                                    "Broadcasting • ${serviceState.wifiDirectClientCount} device(s) • ${serviceState.wifiDirectActiveConnections} flows"
+                                } else {
+                                    "Starting Wi-Fi Direct network..."
+                                }
+                            } else {
+                                "Share directly with any device — no laptop app needed"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = serviceState.wifiDirectHotspotEnabled,
+                    onCheckedChange = onToggleWifiDirect,
+                )
+            }
+
+            if (!wifiDirectGranted) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Wi-Fi Direct permission is required to broadcast a standalone network on this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FilledTonalButton(
+                            onClick = onRequestWifiDirectPermission,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Allow Wi-Fi Direct Permission")
+                        }
+                    }
+                }
+            }
+
+            if (serviceState.wifiDirectHotspotEnabled) {
+                val host = serviceState.wifiDirectHost.ifBlank { "192.168.49.1" }
+                val httpProxy = "$host:${serviceState.wifiDirectHttpProxyPort}"
+                val socksProxy = "$host:${serviceState.wifiDirectSocksPort}"
+                val pacUrl = serviceState.wifiDirectPacUrl.ifBlank { "http://$httpProxy/proxy.pac" }
+
+                if (serviceState.wifiDirectSsid.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Step 1 — Join Wi-Fi Network",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            CopyableFieldRow(
+                                label = "Wi-Fi Name",
+                                value = serviceState.wifiDirectSsid,
+                                onCopy = { onCopyValue("Wi-Fi Name", serviceState.wifiDirectSsid) },
+                            )
+                            if (serviceState.wifiDirectPassphrase.isNotBlank()) {
+                                CopyableFieldRow(
+                                    label = "Password",
+                                    value = serviceState.wifiDirectPassphrase,
+                                    onCopy = { onCopyValue("Wi-Fi Password", serviceState.wifiDirectPassphrase) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Step 2 — Set Device Wi-Fi Proxy",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        CopyableFieldRow(
+                            label = "HTTP Proxy",
+                            value = httpProxy,
+                            onCopy = { onCopyValue("HTTP Proxy", httpProxy) },
+                        )
+                        CopyableFieldRow(
+                            label = "Auto-Proxy (PAC)",
+                            value = pacUrl,
+                            onCopy = { onCopyValue("PAC URL", pacUrl) },
+                        )
+                        CopyableFieldRow(
+                            label = "SOCKS5",
+                            value = socksProxy,
+                            onCopy = { onCopyValue("SOCKS5 Proxy", socksProxy) },
+                        )
+                        Text(
+                            text = "Set the device's Wi-Fi proxy to $httpProxy (or the PAC URL). For step-by-step setup on iPhone, Android, PC, Mac, PlayStation, Switch or Fire TV, open http://$httpProxy on that device. Roku, Xbox and most smart TVs have no proxy setting.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (!serviceState.wifiDirectError.isNullOrBlank()) {
+                    Text(
+                        text = serviceState.wifiDirectError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyableFieldRow(
+    label: String,
+    value: String,
+    onCopy: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = onCopy,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy $label",
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Copy", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
 private fun WirelessModeCard(
     serviceState: ServiceState,
     localNetworkGranted: Boolean,
@@ -1274,7 +1581,7 @@ private fun WirelessModeCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "Wireless Mode (No USB)",
+                            text = "PC Wireless Bridge (TetherX Desktop)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1282,7 +1589,7 @@ private fun WirelessModeCard(
                             text = if (serviceState.wirelessEnabled) {
                                 "Cellular Direct Lock (Encrypted Tunnel)"
                             } else {
-                                "Use Wi-Fi or Hotspot (No USB Cable)"
+                                "Optional: connect to TetherX Desktop without USB"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

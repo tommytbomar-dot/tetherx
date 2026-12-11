@@ -36,6 +36,7 @@ interface OutboundNetwork {
     fun bindSocket(socket: Socket)
     fun bindSocket(socket: DatagramSocket)
     fun bindFileDescriptor(fd: FileDescriptor) {}
+    fun resolveAllByName(host: String): Array<InetAddress> = InetAddress.getAllByName(host)
 }
 
 class AndroidOutboundNetwork(
@@ -44,6 +45,7 @@ class AndroidOutboundNetwork(
     override fun bindSocket(socket: Socket) = network.bindSocket(socket)
     override fun bindSocket(socket: DatagramSocket) = network.bindSocket(socket)
     override fun bindFileDescriptor(fd: FileDescriptor) = network.bindSocket(fd)
+    override fun resolveAllByName(host: String): Array<InetAddress> = network.getAllByName(host)
 }
 
 interface FrameSink {

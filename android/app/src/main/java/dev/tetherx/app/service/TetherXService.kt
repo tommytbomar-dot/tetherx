@@ -34,6 +34,8 @@ import dev.tetherx.app.net.SessionEngineFrameSink
 import dev.tetherx.app.net.SplitTunnelMode
 import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.net.SplitTunnelStore
+import dev.tetherx.app.net.StandaloneProxyServer
+import dev.tetherx.app.net.StandaloneProxyStats
 import dev.tetherx.app.proto.TxProto
 import dev.tetherx.app.transport.AdbTransportListener
 import dev.tetherx.app.transport.AoaTransportHandler
@@ -87,6 +89,17 @@ data class ServiceState(
     val wirelessLinkType: String = "",
     val wirelessPairingUri: String = "",
     val wirelessError: String? = null,
+    val wifiDirectHotspotEnabled: Boolean = false,
+    val wifiDirectActive: Boolean = false,
+    val wifiDirectSsid: String = "",
+    val wifiDirectPassphrase: String = "",
+    val wifiDirectHost: String = "",
+    val wifiDirectHttpProxyPort: Int = StandaloneProxyServer.DEFAULT_HTTP_PORT,
+    val wifiDirectSocksPort: Int = StandaloneProxyServer.DEFAULT_SOCKS_PORT,
+    val wifiDirectPacUrl: String = "",
+    val wifiDirectClientCount: Int = 0,
+    val wifiDirectActiveConnections: Int = 0,
+    val wifiDirectError: String? = null,
     val lastError: String? = null,
 )
 
@@ -203,6 +216,8 @@ class TetherXService : VpnService() {
         const val ACTION_ATTACH_AOA = "dev.tetherx.app.action.ATTACH_AOA"
         const val ACTION_START_WIRELESS = "dev.tetherx.app.action.START_WIRELESS"
         const val ACTION_STOP_WIRELESS = "dev.tetherx.app.action.STOP_WIRELESS"
+        const val ACTION_START_WIFI_DIRECT = "dev.tetherx.app.action.START_WIFI_DIRECT"
+        const val ACTION_STOP_WIFI_DIRECT = "dev.tetherx.app.action.STOP_WIFI_DIRECT"
         const val ACTION_SET_MODE = "dev.tetherx.app.action.SET_MODE"
         const val ACTION_RELOAD_POLICY = "dev.tetherx.app.action.RELOAD_POLICY"
         const val ACTION_VPN_CONSENT_GRANTED = "dev.tetherx.app.action.VPN_CONSENT_GRANTED"
@@ -554,9 +569,14 @@ class TetherXService : VpnService() {
     private var adbListener: AdbTransportListener? = null
     private var wirelessListener: WirelessTransportListener? = null
     private var wifiDirectController: WifiDirectController? = null
+    private var standaloneProxyServer: StandaloneProxyServer? = null
     private val wirelessEnabled = AtomicBoolean(false)
+    private val wifiDirectHotspotEnabled = AtomicBoolean(false)
     private val cellularHoldRegistered = AtomicBoolean(false)
     private var latestWifiDirectInfo = WifiDirectInfo()
+    private var lastStandaloneRxBytes: Long = 0L
+    private var lastStandaloneTxBytes: Long = 0L
+    private var statsTickCount: Long = 0L
     private var aoaHandler: AoaTransportHandler<UsbAccessory>? = null
     private var aoaReceiver: BroadcastReceiver? = null
     private val aoaReceiverRegistered = AtomicBoolean(false)
@@ -643,6 +663,17 @@ class TetherXService : VpnService() {
 
             ACTION_STOP_WIRELESS -> {
                 stopWirelessTransport()
+                return START_STICKY
+            }
+
+            ACTION_START_WIFI_DIRECT -> {
+                ensureRunningForeground()
+                startWifiDirectHotspot()
+                return START_STICKY
+            }
+
+            ACTION_STOP_WIFI_DIRECT -> {
+                stopWifiDirectHotspot()
                 return START_STICKY
             }
 
@@ -764,6 +795,7 @@ class TetherXService : VpnService() {
         runCatching { splitTunnelStore.unregisterChangeListener(prefListener) }
         stopStatsTicker()
         stopAdbListener()
+        stopWifiDirectHotspot()
         stopWirelessTransport()
         teardownAoaTransport()
         closeActiveSession()
@@ -794,6 +826,7 @@ class TetherXService : VpnService() {
 
     private fun stopServiceAndSession() {
         stopAdbListener()
+        stopWifiDirectHotspot()
         stopWirelessTransport()
         aoaHandler?.close()
         closeActiveSession()
@@ -864,7 +897,7 @@ class TetherXService : VpnService() {
             listener.start()
         }.onFailure { err ->
             wirelessEnabled.set(false)
-            releaseCellularNetworkHold()
+            releaseCellularNetworkHoldIfUnused()
             updateState {
                 it.copy(
                     wirelessEnabled = false,
@@ -876,22 +909,20 @@ class TetherXService : VpnService() {
 
         val endpoint = WifiDirectController.detectBestWirelessEndpoint()
         if (endpoint.kind != "hotspot" && endpoint.kind != "wifi") {
-            val p2p = wifiDirectController ?: WifiDirectController(this) { info ->
-                latestWifiDirectInfo = info
-                refreshWirelessState()
-            }.also { wifiDirectController = it }
-            p2p.startGroup()
+            ensureWifiDirectGroupStarted()
         }
         refreshWirelessState()
     }
 
     private fun stopWirelessTransport() {
         val wasEnabled = wirelessEnabled.getAndSet(false)
-        wifiDirectController?.stopGroup()
+        if (!wifiDirectHotspotEnabled.get()) {
+            wifiDirectController?.stopGroup()
+            latestWifiDirectInfo = WifiDirectInfo()
+        }
         wirelessListener?.stop()
         wirelessListener = null
-        latestWifiDirectInfo = WifiDirectInfo()
-        releaseCellularNetworkHold()
+        releaseCellularNetworkHoldIfUnused()
         if (wasEnabled) {
             reselectPhysicalNetwork()
         }
@@ -912,6 +943,133 @@ class TetherXService : VpnService() {
                 wirelessLinkType = "",
                 wirelessPairingUri = "",
                 wirelessError = null,
+            )
+        }
+    }
+
+    private fun ensureWifiDirectGroupStarted() {
+        val p2p = wifiDirectController ?: WifiDirectController(this) { info ->
+            latestWifiDirectInfo = info
+            if (wirelessEnabled.get()) refreshWirelessState()
+            if (wifiDirectHotspotEnabled.get()) refreshWifiDirectHotspotState()
+        }.also { wifiDirectController = it }
+        p2p.startGroup()
+    }
+
+    private fun startWifiDirectHotspot() {
+        if (!wifiDirectHotspotEnabled.compareAndSet(false, true)) {
+            wifiDirectController?.requestGroupSnapshot()
+            refreshWifiDirectHotspotState()
+            return
+        }
+        acquireWakeLock()
+        requestCellularNetworkHold()
+        reselectPhysicalNetwork()
+        ensureWifiDirectGroupStarted()
+
+        val proxy = standaloneProxyServer ?: StandaloneProxyServer(
+            outboundNetworkProvider = { physicalNetwork.get()?.let(::AndroidOutboundNetwork) },
+            pacHostProvider = {
+                latestWifiDirectInfo.ownerIp.ifBlank {
+                    WifiDirectController.firstP2pIpv4().ifBlank { WifiDirectController.DEFAULT_OWNER_IP }
+                }
+            },
+            mobileUserAgentProvider = { resolveDefaultUserAgent() },
+        ).also { standaloneProxyServer = it }
+
+        runCatching {
+            proxy.start()
+        }.onFailure { err ->
+            wifiDirectHotspotEnabled.set(false)
+            if (!wirelessEnabled.get()) {
+                wifiDirectController?.stopGroup()
+                latestWifiDirectInfo = WifiDirectInfo()
+            }
+            releaseCellularNetworkHoldIfUnused()
+            reselectPhysicalNetwork()
+            updateState {
+                it.copy(
+                    wifiDirectHotspotEnabled = false,
+                    wifiDirectActive = false,
+                    wifiDirectError = err.message ?: "Unable to start on-phone proxy server",
+                )
+            }
+            return
+        }
+
+        lastStandaloneRxBytes = 0L
+        lastStandaloneTxBytes = 0L
+        refreshWifiDirectHotspotState()
+        refreshForegroundNotification()
+    }
+
+    private fun stopWifiDirectHotspot() {
+        val wasEnabled = wifiDirectHotspotEnabled.getAndSet(false)
+        standaloneProxyServer?.stop()
+        standaloneProxyServer = null
+        lastStandaloneRxBytes = 0L
+        lastStandaloneTxBytes = 0L
+        if (!wirelessEnabled.get()) {
+            wifiDirectController?.stopGroup()
+            latestWifiDirectInfo = WifiDirectInfo()
+        }
+        releaseCellularNetworkHoldIfUnused()
+        if (wasEnabled) {
+            reselectPhysicalNetwork()
+        }
+        if (synchronized(sessionLock) { currentSession == null }) {
+            releaseWakeLock()
+        }
+        updateState {
+            it.copy(
+                wifiDirectHotspotEnabled = false,
+                wifiDirectActive = false,
+                wifiDirectSsid = "",
+                wifiDirectPassphrase = "",
+                wifiDirectHost = "",
+                wifiDirectPacUrl = "",
+                wifiDirectClientCount = 0,
+                wifiDirectActiveConnections = 0,
+                wifiDirectError = null,
+                rxBytes = if (currentSession == null) 0L else it.rxBytes,
+                txBytes = if (currentSession == null) 0L else it.txBytes,
+                rxMbps = if (currentSession == null) 0.0 else it.rxMbps,
+                txMbps = if (currentSession == null) 0.0 else it.txMbps,
+            )
+        }
+        refreshForegroundNotification()
+    }
+
+    private fun refreshWifiDirectHotspotState() {
+        if (!wifiDirectHotspotEnabled.get()) return
+        val info = latestWifiDirectInfo
+        val proxy = standaloneProxyServer
+        val p2pIp = WifiDirectController.firstP2pIpv4()
+        val host = when {
+            p2pIp.isNotBlank() -> p2pIp
+            info.ownerIp.isNotBlank() -> info.ownerIp
+            info.active -> WifiDirectController.DEFAULT_OWNER_IP
+            else -> ""
+        }
+        val httpPort = proxy?.boundHttpPort ?: StandaloneProxyServer.DEFAULT_HTTP_PORT
+        val socksPort = proxy?.boundSocksPort ?: StandaloneProxyServer.DEFAULT_SOCKS_PORT
+        val st: StandaloneProxyStats = proxy?.stats() ?: StandaloneProxyStats()
+        val pacUrl = if (host.isNotBlank()) "http://$host:$httpPort/proxy.pac" else ""
+        val active = info.active && info.ssid.isNotBlank() && (proxy?.isRunning == true)
+
+        updateState {
+            it.copy(
+                wifiDirectHotspotEnabled = true,
+                wifiDirectActive = active,
+                wifiDirectSsid = info.ssid,
+                wifiDirectPassphrase = info.passphrase,
+                wifiDirectHost = host,
+                wifiDirectHttpProxyPort = httpPort,
+                wifiDirectSocksPort = socksPort,
+                wifiDirectPacUrl = pacUrl,
+                wifiDirectClientCount = info.clientCount,
+                wifiDirectActiveConnections = st.activeConnections,
+                wifiDirectError = info.error,
             )
         }
     }
@@ -984,7 +1142,8 @@ class TetherXService : VpnService() {
         }
     }
 
-    private fun releaseCellularNetworkHold() {
+    private fun releaseCellularNetworkHoldIfUnused() {
+        if (wirelessEnabled.get() || wifiDirectHotspotEnabled.get()) return
         if (!cellularHoldRegistered.compareAndSet(true, false)) return
         runCatching { connectivityManager.unregisterNetworkCallback(cellularHoldCallback) }
     }
@@ -1528,7 +1687,7 @@ class TetherXService : VpnService() {
 
     private fun reselectPhysicalNetwork() {
         val activeNet = runCatching { connectivityManager.activeNetwork }.getOrNull()
-        val cellularOnly = wirelessEnabled.get() || _stateFlow.value.transport == "wifi"
+        val cellularOnly = wirelessEnabled.get() || wifiDirectHotspotEnabled.get() || _stateFlow.value.transport == "wifi"
         val candidates = physicalNetworks.entries.map { (net, caps) ->
             toPhysicalNetworkCandidate(net, caps)
         }
@@ -1581,10 +1740,46 @@ class TetherXService : VpnService() {
     }
 
     private fun publishStatsSnapshot() {
+        statsTickCount++
         if (wirelessEnabled.get()) {
             refreshWirelessState()
         }
-        val sess = synchronized(sessionLock) { currentSession } ?: return
+        if (wifiDirectHotspotEnabled.get()) {
+            if (statsTickCount % 3L == 0L) {
+                wifiDirectController?.requestGroupSnapshot()
+            }
+            refreshWifiDirectHotspotState()
+        }
+        val sess = synchronized(sessionLock) { currentSession }
+        if (sess == null) {
+            val proxy = standaloneProxyServer
+            if (wifiDirectHotspotEnabled.get() && proxy != null && proxy.isRunning) {
+                val snap = proxy.stats()
+                val nowMs = System.currentTimeMillis()
+                val dtSec = ((nowMs - lastStatsTimeMs).coerceAtLeast(1L)) / 1000.0
+                val rxDelta = (snap.rxBytes - lastStandaloneRxBytes).coerceAtLeast(0L)
+                val txDelta = (snap.txBytes - lastStandaloneTxBytes).coerceAtLeast(0L)
+                lastStatsTimeMs = nowMs
+                lastStandaloneRxBytes = snap.rxBytes
+                lastStandaloneTxBytes = snap.txBytes
+                val rxMbps = (rxDelta * 8.0) / (dtSec * 1_000_000.0)
+                val txMbps = (txDelta * 8.0) / (dtSec * 1_000_000.0)
+                updateState {
+                    it.copy(
+                        rxBytes = snap.rxBytes,
+                        txBytes = snap.txBytes,
+                        rxMbps = rxMbps,
+                        txMbps = txMbps,
+                        wifiDirectActiveConnections = snap.activeConnections,
+                    )
+                }
+                if (nowMs - lastNotifRefreshMs >= 3_000L) {
+                    lastNotifRefreshMs = nowMs
+                    refreshForegroundNotification()
+                }
+            }
+            return
+        }
         val snap = sess.stats()
         val nowMs = System.currentTimeMillis()
         val dtSec = ((nowMs - lastStatsTimeMs).coerceAtLeast(1L)) / 1000.0
@@ -1738,12 +1933,17 @@ class TetherXService : VpnService() {
         val title = when {
             state.vpnConsentRequired -> "TetherX ($transportBadge) — VPN approval needed"
             state.connected -> "TetherX Connected ($transportBadge • ${state.mode})"
+            state.wifiDirectHotspotEnabled -> "TetherX Wi-Fi Direct (Phone Only)"
             else -> "TetherX Listening (ADB)"
         }
-        val text = if (state.connected) {
-            "Rx %.2f Mbps • Tx %.2f Mbps • RTT %.1f ms".format(state.rxMbps, state.txMbps, state.rttMs)
-        } else {
-            "Ready on localabstract:tetherx"
+        val text = when {
+            state.connected -> "Rx %.2f Mbps • Tx %.2f Mbps • RTT %.1f ms".format(state.rxMbps, state.txMbps, state.rttMs)
+            state.wifiDirectHotspotEnabled -> {
+                val ssidLabel = state.wifiDirectSsid.ifBlank { "Starting..." }
+                val hostLabel = state.wifiDirectHost.ifBlank { WifiDirectController.DEFAULT_OWNER_IP }
+                "$ssidLabel • Proxy $hostLabel:${state.wifiDirectHttpProxyPort} • ${state.wifiDirectClientCount} device(s)"
+            }
+            else -> "Ready on localabstract:tetherx"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
