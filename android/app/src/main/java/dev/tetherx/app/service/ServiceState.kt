@@ -1,5 +1,6 @@
 package dev.tetherx.app.service
 
+import dev.tetherx.app.data.DailyUsage
 import dev.tetherx.app.net.ProxyClientStats
 import dev.tetherx.app.net.StandaloneProxyServer
 import kotlinx.serialization.Serializable
@@ -61,6 +62,8 @@ data class ServiceState(
     val speedHistory: List<SpeedSample> = emptyList(),
     val autoPauseReason: String? = null,
     val hotspotPaused: Boolean = false,
+    /** Daily per-device totals, newest last (filled by the service from UsageHistoryStore). */
+    val usageHistory: List<DailyUsage> = emptyList(),
 ) {
     companion object {
         const val SPEED_HISTORY_SIZE = 60
