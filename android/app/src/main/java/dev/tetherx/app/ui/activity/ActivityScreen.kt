@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.tetherx.app.service.ServiceState
+import dev.tetherx.app.ui.TetherXActions
+import dev.tetherx.app.ui.allowance.AllowanceCard
 import dev.tetherx.app.ui.devices.UsageBarChart
 import dev.tetherx.app.ui.devices.barFractions
 import dev.tetherx.app.ui.devices.lastNDays
@@ -52,10 +54,15 @@ import dev.tetherx.app.ui.devices.withLiveUsage
 import dev.tetherx.app.ui.formatBytes
 import java.time.ZoneId
 
-/** Activity tab: data used per day and per device over a chosen period. */
+/** Activity tab: hotspot allowance, then data used per day and per device over a chosen period. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ActivityScreen(state: ServiceState, modifier: Modifier = Modifier) {
+fun ActivityScreen(
+    state: ServiceState,
+    actions: TetherXActions,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var period by rememberSaveable { mutableStateOf(ActivityPeriod.WEEK) }
     var selectedBar by rememberSaveable(period) { mutableIntStateOf(-1) }
 
@@ -76,6 +83,13 @@ fun ActivityScreen(state: ServiceState, modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "allowance") {
+                AllowanceCard(
+                    onSavePlan = actions::saveAllowancePlan,
+                    onResume = actions::resumeAllowance,
+                    onOpenSettings = onOpenSettings,
+                )
+            }
             item(key = "period") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     ActivityPeriod.entries.forEachIndexed { i, p ->

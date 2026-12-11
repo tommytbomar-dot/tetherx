@@ -93,6 +93,7 @@ fun AppRoot(
     }
     val openSplitTunnel = remember { { selectedTab = MainTab.SETTINGS; splitTunnelOpen = true } }
     val openDevices = remember { { selectedTab = MainTab.DEVICES } }
+    val openSettings = remember { { selectedTab = MainTab.SETTINGS } }
 
     BackHandler(enabled = splitTunnelOpen) { splitTunnelOpen = false }
     BackHandler(enabled = !splitTunnelOpen && selectedTab != MainTab.HOME) { selectedTab = MainTab.HOME }
@@ -182,7 +183,12 @@ fun AppRoot(
                                     contentWindowInsets = embeddedInsets,
                                 )
                                 MainTab.DEVICES -> DevicesScreen(state, actions, Modifier.fillMaxSize())
-                                MainTab.ACTIVITY -> ActivityScreen(state, Modifier.fillMaxSize())
+                                MainTab.ACTIVITY -> ActivityScreen(
+                                    state = state,
+                                    actions = actions,
+                                    onOpenSettings = openSettings,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                                 MainTab.SETTINGS -> SettingsScreen(
                                     ui = SettingsUi.from(state, selectedMode, currentPolicy),
                                     readiness = readiness,

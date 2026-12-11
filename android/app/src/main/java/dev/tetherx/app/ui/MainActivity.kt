@@ -25,11 +25,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import dev.tetherx.app.allowance.AllowanceHub
+import dev.tetherx.app.allowance.AllowancePlan
 import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.net.SplitTunnelStore
 import dev.tetherx.app.service.DeviceProfile
 import dev.tetherx.app.service.TetherXService
 import dev.tetherx.app.ui.theme.TetherXTheme
+import kotlinx.coroutines.launch
 
 private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
@@ -86,6 +90,8 @@ class MainActivity : ComponentActivity(), TetherXActions {
         }
         refreshReadiness()
         refreshPolicy()
+        // Allowance plan + last usage, read on Dispatchers.IO (never on the main thread).
+        lifecycleScope.launch { AllowanceHub.load(applicationContext) }
         handleIncomingIntent(
             intent,
             allowAoaAttach = savedInstanceState == null,
@@ -198,6 +204,17 @@ class MainActivity : ComponentActivity(), TetherXActions {
     override fun pauseHotspot(paused: Boolean) {
         notifyServiceAction(TetherXService.ACTION_PAUSE_HOTSPOT) {
             putExtra(TetherXService.EXTRA_ENABLED, paused)
+        }
+    }
+
+    override fun saveAllowancePlan(plan: AllowancePlan) {
+        AllowanceHub.savePlan(applicationContext, plan)
+        notifyServiceAction(TetherXService.ACTION_ALLOWANCE_CHANGED)
+    }
+
+    override fun resumeAllowance(forCycle: Boolean) {
+        notifyServiceAction(TetherXService.ACTION_ALLOWANCE_RESUME) {
+            putExtra(TetherXService.EXTRA_FOR_CYCLE, forCycle)
         }
     }
 

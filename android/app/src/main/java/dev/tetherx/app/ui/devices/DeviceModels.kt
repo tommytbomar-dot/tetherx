@@ -195,6 +195,17 @@ val SPEED_LIMIT_OPTIONS_KBPS: List<Int> = listOf(0, 1_000, 5_000, 10_000, 25_000
 /** Daily-cap choices in MB (0 = off). */
 val DAILY_CAP_OPTIONS_MB: List<Int> = listOf(0, 500, 1_024, 2_048, 5_120)
 
+/** Billing-cycle cap choices in MB (0 = off). Labels use [dailyCapLabel]. */
+val CYCLE_CAP_OPTIONS_MB: List<Int> = listOf(0, 1_024, 5_120, 10_240, 20_480, 51_200)
+
+/** rx+tx bytes for [address] on days >= [fromDay] (`yyyy-MM-dd`), e.g. since the cycle started. */
+fun deviceBytesSince(usage: List<DailyUsage>, address: String, fromDay: String): Long {
+    if (fromDay.isEmpty()) return 0L
+    var total = 0L
+    for (u in usage) if (u.address == address && u.day >= fromDay) total += u.rxBytes + u.txBytes
+    return total
+}
+
 fun speedLimitLabel(kbps: Int): String = when {
     kbps <= 0 -> "Off"
     kbps % 1000 == 0 -> "${kbps / 1000} Mbps"

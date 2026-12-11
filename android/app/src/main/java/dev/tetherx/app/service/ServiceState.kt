@@ -73,6 +73,10 @@ data class ServiceState(
 /**
  * User settings for one hotspot client. [address] is the device IPv4 (also the map key in
  * [ServiceState.deviceProfiles]). Numeric limits use 0 = unlimited.
+ *
+ * Schema evolution: new fields must have defaults. Profiles saved before a field existed decode
+ * with the default (kotlinx.serialization), and defaults are not written back (encodeDefaults is
+ * off), so older app versions can still read the file.
  */
 @Serializable
 data class DeviceProfile(
@@ -82,6 +86,8 @@ data class DeviceProfile(
     val blocked: Boolean = false,
     val speedLimitKbps: Int = 0,
     val dailyCapMb: Int = 0,
+    /** Cap for the current billing cycle (Settings > Hotspot allowance), in MiB. 0 = off. */
+    val cycleCapMb: Int = 0,
 )
 
 /** One throughput sample for the speed graph. */

@@ -33,6 +33,10 @@ import android.webkit.WebSettings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import dev.tetherx.app.allowance.AllowanceHub
+import dev.tetherx.app.allowance.AllowanceMonitor
+import dev.tetherx.app.allowance.AllowanceNotifier
+import dev.tetherx.app.allowance.NetworkStatsUsageSource
 import dev.tetherx.app.data.DailyUsage
 import dev.tetherx.app.data.DeviceProfileStore
 import dev.tetherx.app.data.FileUsageHistoryStore
@@ -71,6 +75,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 
@@ -193,7 +198,8 @@ class TetherXService : VpnService() {
         private const val HOTSPOT_WATCHDOG_TICKS = 10L
         private const val AUTO_PAUSE_POLL_TICKS = 5L
         private const val NOTIFICATION_MIN_INTERVAL_MS = 1_000L
-        private const val USAGE_HISTORY_DAYS = 30
+        /** 32 so a 31-day billing cycle is fully covered (per-device cycle usage in the UI). */
+        private const val USAGE_HISTORY_DAYS = 32
         private const val GROUP_RETRY_MIN_MS = 10_000L
         private const val GROUP_RETRY_MAX_MS = 5 * 60_000L
 
@@ -272,6 +278,12 @@ class TetherXService : VpnService() {
         const val ACTION_FORGET_DEVICE = "dev.tetherx.app.action.FORGET_DEVICE"
         const val ACTION_SET_AD_BLOCK = "dev.tetherx.app.action.SET_AD_BLOCK"
         const val ACTION_PAUSE_HOTSPOT = "dev.tetherx.app.action.PAUSE_HOTSPOT"
+        /** Allowance plan edited in the app: re-evaluate now. Never starts foreground. */
+        const val ACTION_ALLOWANCE_CHANGED = "dev.tetherx.app.action.ALLOWANCE_CHANGED"
+        /** Lift the allowance auto-pause of guests; [EXTRA_FOR_CYCLE] true = until reset, else 1 hour. */
+        const val ACTION_ALLOWANCE_RESUME = "dev.tetherx.app.action.ALLOWANCE_RESUME"
+        const val EXTRA_FOR_CYCLE = "for_cycle"
+        const val REASON_ALLOWANCE = "Hotspot allowance reached"
 
         const val EXTRA_MODE = "mode"
         const val EXTRA_REQUEST_VPN_CONSENT = "request_vpn_consent"
@@ -698,6 +710,7 @@ class TetherXService : VpnService() {
         todayBytes = { todayBytes(it) },
         adBlockEnabled = { adBlockOn },
         blocklist = hostBlocklist,
+        cycleBytes = { cycleBytes(it) },
     )
     private val hotspotPolicy: ClientPolicy = PausablePolicy(inner = { currentPolicy }, paused = { isHotspotPaused() })
 
@@ -706,6 +719,18 @@ class TetherXService : VpnService() {
     /** User resumed while an auto-pause condition held; ignore it until the condition clears. */
     @Volatile private var autoPauseSuppressed = false
     private var autoPauseMonitor: AutoPauseMonitor? = null
+
+    // --- Hotspot allowance. Only GUEST traffic is ever paused (through hotspotPolicy and the
+    // accept filter); the USB/ADB session and the service itself are never stopped by it. ---
+    /** Set by [AllowanceMonitor] (stats thread) when auto-pause is on and the allowance is used up. */
+    @Volatile private var allowanceGuestsPaused = false
+    /** Current billing-cycle start (`yyyy-MM-dd`) for per-device cycle caps; blank until known. */
+    @Volatile private var allowanceCycleStart = ""
+    /** Cellular bytes since the last stats tick, drained by [runAllowanceTick]. */
+    private val pendingAllowanceUsbBytes = AtomicLong(0L)
+    private val pendingAllowanceGuestBytes = AtomicLong(0L)
+    private var allowanceMonitor: AllowanceMonitor? = null
+    private var timeChangeReceiver: BroadcastReceiver? = null
 
     private val proxyLock = Any()
     private var proxyRestartCount = 0
@@ -720,7 +745,14 @@ class TetherXService : VpnService() {
     /** rx+tx bytes [address] moved through the hotspot proxy today (local day). For proxy policy caps. */
     fun todayBytes(address: String): Long = runCatching { usageStore?.dayBytes(address) ?: 0L }.getOrDefault(0L)
 
-    private fun isHotspotPaused(): Boolean = manualPaused || autoPauseReason != null
+    /** rx+tx bytes [address] moved through the hotspot proxy since the billing cycle started. */
+    fun cycleBytes(address: String): Long {
+        val from = allowanceCycleStart
+        if (from.isEmpty()) return 0L
+        return runCatching { usageStore?.bytesSince(address, from) ?: 0L }.getOrDefault(0L)
+    }
+
+    private fun isHotspotPaused(): Boolean = manualPaused || autoPauseReason != null || allowanceGuestsPaused
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val config = activeHelloConfig
@@ -774,6 +806,7 @@ class TetherXService : VpnService() {
         createNotificationChannels()
         initPersistence()
         autoPauseMonitor = AutoPauseMonitor(this) { reason -> onAutoPauseChanged(reason) }
+        initAllowance()
         initAoaTransport()
         registerPhysicalNetworkRequest()
         startStatsTicker()
@@ -840,6 +873,16 @@ class TetherXService : VpnService() {
 
             ACTION_PAUSE_HOTSPOT -> {
                 onPauseHotspot(intent.getBooleanExtra(EXTRA_ENABLED, false))
+                return START_STICKY
+            }
+
+            ACTION_ALLOWANCE_CHANGED -> {
+                runOnStatsThread { allowanceMonitor?.requestEvaluation() }
+                return START_STICKY
+            }
+
+            ACTION_ALLOWANCE_RESUME -> {
+                onAllowanceResume(intent.getBooleanExtra(EXTRA_FOR_CYCLE, false))
                 return START_STICKY
             }
 
@@ -969,8 +1012,82 @@ class TetherXService : VpnService() {
             autoPauseSuppressed = true
             autoPauseReason = null
         }
+        if (!paused && allowanceGuestsPaused) {
+            // A plain "Resume" while paused for the allowance lifts it for 1 hour.
+            allowanceGuestsPaused = false
+            runOnStatsThread { allowanceMonitor?.resume(forCycle = false, nowMs = System.currentTimeMillis()) }
+        }
         logI("hotspot ${if (paused) "paused" else "resumed"} by user")
         applyPauseState()
+    }
+
+    /** "Resume for 1 hour" / "Resume for this cycle" (allowance notification or app). */
+    private fun onAllowanceResume(forCycle: Boolean) {
+        logI("allowance pause lifted ${if (forCycle) "for this cycle" else "for 1 hour"}")
+        if (allowanceGuestsPaused) {
+            allowanceGuestsPaused = false
+            applyPauseState()
+        }
+        runOnStatsThread { allowanceMonitor?.resume(forCycle, System.currentTimeMillis()) }
+    }
+
+    /** Called on the stats thread by [AllowanceMonitor] when its pause decision changes. */
+    private fun onAllowancePauseChanged(paused: Boolean) {
+        if (allowanceGuestsPaused == paused) return
+        allowanceGuestsPaused = paused
+        logI(if (paused) "allowance reached: guest devices paused" else "allowance pause cleared")
+        applyPauseState()
+    }
+
+    /** Runs [block] on the stats scheduler thread (never on the caller's). No-op after shutdown. */
+    private fun runOnStatsThread(block: () -> Unit) {
+        runCatching {
+            statsScheduler?.execute {
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    logW("allowance task failed", t)
+                }
+            }
+        }
+    }
+
+    /**
+     * Wires the allowance tracker to the stats scheduler. No disk or framework I/O here: the
+     * tracker state loads on the first tick (stats thread), and NetworkStatsManager is queried
+     * there at most every 15 min.
+     */
+    private fun initAllowance() {
+        runCatching {
+            allowanceMonitor = AllowanceMonitor(
+                loadTracker = { AllowanceHub.loadBlocking(applicationContext) },
+                planProvider = { AllowanceHub.plan.value },
+                official = NetworkStatsUsageSource(this),
+                alerts = AllowanceNotifier(this),
+                publish = AllowanceHub::publish,
+                saveSnapshot = { AllowanceHub.storeOrNull()?.saveSnapshot(it) ?: false },
+                onGuestPause = ::onAllowancePauseChanged,
+                onCycleStart = { allowanceCycleStart = it },
+                log = ::logI,
+            )
+            AllowanceHub.serviceActive = true
+        }.onFailure { logW("allowance tracker unavailable", it) }
+        // Time zone / clock changes move cycle boundaries: re-evaluate at once. These are protected
+        // system broadcasts, so a non-exported runtime receiver gets them; no new manifest component.
+        runCatching {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    runOnStatsThread { allowanceMonitor?.requestEvaluation() }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_DATE_CHANGED)
+            }
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            timeChangeReceiver = receiver
+        }.onFailure { logW("time-change receiver not registered", it) }
     }
 
     private fun onAutoPauseChanged(reason: String?) {
@@ -991,7 +1108,7 @@ class TetherXService : VpnService() {
     private fun applyPauseState() {
         val enabled = wifiDirectHotspotEnabled.get()
         val paused = enabled && isHotspotPaused()
-        val reason = if (enabled) autoPauseReason else null
+        val reason = if (enabled) autoPauseReason ?: REASON_ALLOWANCE.takeIf { allowanceGuestsPaused } else null
         updateState { it.copy(hotspotPaused = paused, autoPauseReason = reason) }
         refreshForegroundNotification()
     }
@@ -1089,6 +1206,12 @@ class TetherXService : VpnService() {
     override fun onDestroy() {
         activeInstance.compareAndSet(this, null)
         runCatching { usageStore?.flush() }
+        runCatching { allowanceMonitor?.flush() }
+        AllowanceHub.serviceActive = false
+        // Nothing is paused once the service is gone; don't leave resume buttons that do nothing.
+        AllowanceHub.status.value?.takeIf { it.guestsPaused }?.let { AllowanceHub.publish(it.copy(guestsPaused = false)) }
+        runCatching { timeChangeReceiver?.let(::unregisterReceiver) }
+        timeChangeReceiver = null
         runCatching { splitTunnelStore.unregisterChangeListener(prefListener) }
         stopStatsTicker()
         stopAdbListener()
@@ -1334,6 +1457,8 @@ class TetherXService : VpnService() {
         lastStandaloneRxBytes = 0L
         lastStandaloneTxBytes = 0L
         refreshWifiDirectHotspotState()
+        // Guests stay paused across a hotspot restart if the allowance is still used up.
+        if (allowanceGuestsPaused) applyPauseState()
         refreshForegroundNotification()
     }
 
@@ -2090,6 +2215,7 @@ class TetherXService : VpnService() {
                 logW("stats tick failed", t)
             }
             runCatching { runHotspotMaintenance() }.onFailure { logW("hotspot maintenance failed", it) }
+            runCatching { runAllowanceTick() }.onFailure { logW("allowance tick failed", it) }
             runCatching { maybeRefreshNotification() }.onFailure { logW("notification refresh failed", it) }
         }, 1_000L, 1_000L, TimeUnit.MILLISECONDS)
     }
@@ -2146,6 +2272,7 @@ class TetherXService : VpnService() {
         lastStatsTimeMs = nowMs
         lastRxBytes = snap.rxBytes
         lastTxBytes = snap.txBytes
+        if (usbCountsTowardAllowance()) pendingAllowanceUsbBytes.addAndGet(rxDelta + txDelta)
 
         val rxMbps = (rxDelta * 8.0) / (dtSec * 1_000_000.0)
         val txMbps = (txDelta * 8.0) / (dtSec * 1_000_000.0)
@@ -2194,11 +2321,36 @@ class TetherXService : VpnService() {
     }
 
     private fun recordHotspotUsage(proxy: StandaloneProxyServer, nowMs: Long) {
-        val store = usageStore ?: return
         runCatching {
             val deltas = synchronized(usageLock) { usageTracker.update(proxy.clientStats()) }
-            for (d in deltas) store.record(d.address, d.rxDelta, d.txDelta, nowMs)
+            val store = usageStore
+            var total = 0L
+            for (d in deltas) {
+                store?.record(d.address, d.rxDelta, d.txDelta, nowMs)
+                total += d.rxDelta + d.txDelta
+            }
+            // The hotspot proxy's upstream is cellular-only; checked like the USB path anyway.
+            if (total > 0L && physicalNetworkType.get() == "cellular") pendingAllowanceGuestBytes.addAndGet(total)
         }.onFailure { logW("usage accounting failed", it) }
+    }
+
+    /**
+     * USB/ADB session bytes count toward the allowance only when they ride the phone's cellular
+     * data: Phone -> PC ("forward") or Both (which may slightly over-count reverse traffic;
+     * Android's own count is max()-ed in anyway). PC -> Phone and LAN do not use mobile data.
+     */
+    private fun usbCountsTowardAllowance(): Boolean {
+        if (physicalNetworkType.get() != "cellular") return false
+        val mode = _stateFlow.value.mode.lowercase()
+        return mode == "forward" || mode == "both" || mode.isEmpty()
+    }
+
+    /** Feeds the allowance tracker (stats thread). Cheap except every 15 min (official query). */
+    private fun runAllowanceTick() {
+        val monitor = allowanceMonitor ?: return
+        val usb = pendingAllowanceUsbBytes.getAndSet(0L)
+        val guests = pendingAllowanceGuestBytes.getAndSet(0L)
+        monitor.tick(usb, guests, System.currentTimeMillis())
     }
 
     private fun publishUsageHistoryIfChanged() {
@@ -2338,6 +2490,7 @@ class TetherXService : VpnService() {
         }
         notificationManager.createNotificationChannel(bridgeChannel)
         notificationManager.createNotificationChannel(consentChannel)
+        runCatching { AllowanceNotifier.createChannel(notificationManager) }
     }
 
     private fun startForegroundWithNotification(notification: Notification) {
