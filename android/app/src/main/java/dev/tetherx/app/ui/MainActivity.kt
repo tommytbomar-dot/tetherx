@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity(), TetherXActions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MainThreadWatchdog.start()
         enableEdgeToEdge()
         splitTunnelStore = SplitTunnelStore(this)
         if (savedInstanceState != null && !TetherXService.stateFlow.value.running) {
