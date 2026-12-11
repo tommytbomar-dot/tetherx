@@ -14,14 +14,18 @@ android {
         applicationId = "dev.tetherx.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
+            // Signed with this machine's existing key (~/.android/debug.keystore) so the release
+            // build installs over the current app in place: same signature, no uninstall, no
+            // lost settings. Back that keystore up: without it, future updates need a reinstall.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -41,6 +45,11 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // Release lint needs a lint-gradle download; builds here run offline (phone data).
+    lint {
+        checkReleaseBuilds = false
     }
 }
 
