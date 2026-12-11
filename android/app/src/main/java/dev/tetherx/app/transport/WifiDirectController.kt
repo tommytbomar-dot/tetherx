@@ -31,6 +31,8 @@ data class WifiDirectInfo(
     val clients: List<String> = emptyList(),
     val frequencyMhz: Int = 0,
     val error: String? = null,
+    /** Client IPv4 to device name. Only filled on Android 15+ (WifiP2pDevice.getIpAddress). */
+    val clientIpNames: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -184,6 +186,27 @@ class WifiDirectController(
         }
     }
 
+    /**
+     * Watchdog check: unlike [requestGroupSnapshot], reports `active = false` when the group is
+     * gone (e.g. torn down by the system) so the owner can re-request it. Never throws.
+     */
+    @SuppressLint("MissingPermission")
+    fun verifyGroup() {
+        if (!started.get()) return
+        val mgr = manager ?: return
+        val ch = channel ?: return
+        runCatching {
+            mgr.requestGroupInfo(ch) { group ->
+                if (!started.get()) return@requestGroupInfo
+                if (group != null && !group.networkName.isNullOrBlank()) {
+                    emitGroup(group)
+                } else {
+                    onInfoChanged(WifiDirectInfo(active = false, ownerIp = firstNonLoopbackIpv4()))
+                }
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun stopGroup() {
         started.set(false)
@@ -234,6 +257,7 @@ class WifiDirectController(
         val connectedClients = group.clientList.orEmpty().map { dev ->
             dev.deviceName?.takeIf { it.isNotBlank() } ?: dev.deviceAddress.orEmpty()
         }.filter { it.isNotBlank() }
+        val ipNames = clientIpNames(group)
         val freq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { group.frequency }.getOrDefault(0)
         } else {
@@ -249,8 +273,28 @@ class WifiDirectController(
                 clients = connectedClients,
                 frequencyMhz = freq,
                 error = null,
+                clientIpNames = ipNames,
             ),
         )
+    }
+
+    /**
+     * Maps each client's IPv4 to its device name using WifiP2pDevice.getIpAddress() (API 35).
+     * Older releases return an empty map. Any failure (OEM quirks, missing method) is swallowed.
+     */
+    private fun clientIpNames(group: WifiP2pGroup): Map<String, String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return emptyMap()
+        return runCatching {
+            val out = LinkedHashMap<String, String>()
+            for (dev in group.clientList.orEmpty()) {
+                val name = dev.deviceName?.trim().orEmpty()
+                if (name.isEmpty()) continue
+                val ip = runCatching { dev.ipAddress }.getOrNull() as? Inet4Address ?: continue
+                val host = ip.hostAddress?.takeIf { it.isNotBlank() } ?: continue
+                out[host] = name
+            }
+            out as Map<String, String>
+        }.getOrDefault(emptyMap())
     }
 
     companion object {
