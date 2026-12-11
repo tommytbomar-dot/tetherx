@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Socket
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -191,6 +192,51 @@ class WirelessTransportListenerTest {
                 runCatching { i.close() }
                 runCatching { o.close() }
             }
+            listener.stop()
+        }
+    }
+
+    @Test
+    fun handshakeFloodPastBoundedPoolIsClosedImmediately() {
+        val listener = WirelessTransportListener(
+            onClientConnected = { _, _ -> },
+            port = 0,
+            tlsProvider = ::generateTestSslContext,
+            maxAuthThreads = 1,
+        )
+        listener.start()
+        try {
+            val port = listener.boundPort
+            // A peer that never sends a ClientHello holds the only auth thread (10 s handshake timeout).
+            Socket("127.0.0.1", port).use { _ ->
+                Socket("127.0.0.1", port).use { extra ->
+                    extra.soTimeout = 8_000
+                    val t0 = System.nanoTime()
+                    // Rejected, so closed at once instead of getting a thread of its own.
+                    runCatching { extra.getInputStream().readBytes() }
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    assertTrue("rejected connection took $ms ms to close", ms < 3_000)
+                }
+            }
+            // With the holder gone its thread is free again and a real client is served.
+            val wireJson = Json { ignoreUnknownKeys = true }
+            val deadline = System.currentTimeMillis() + 5_000
+            var status = ""
+            while (status.isEmpty() && System.currentTimeMillis() < deadline) {
+                status = runCatching {
+                    dialTrustAllTls("127.0.0.1", port).use { s ->
+                        val req = wireJson.encodeToString(
+                            WirelessTransportListener.Companion.WireAuthRequest(op = "pair", token = "000000", clientId = "pc"),
+                        )
+                        s.outputStream.write((req + "\n").toByteArray())
+                        s.outputStream.flush()
+                        wireJson.decodeFromString<WirelessTransportListener.Companion.WireAuthResponse>(readLine(s.inputStream)).status
+                    }
+                }.getOrDefault("")
+                if (status.isEmpty()) Thread.sleep(50)
+            }
+            assertEquals("error", status)
+        } finally {
             listener.stop()
         }
     }

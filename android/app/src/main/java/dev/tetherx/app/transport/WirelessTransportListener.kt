@@ -20,8 +20,13 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -40,6 +45,8 @@ class WirelessTransportListener(
     private val deviceIdProvider: () -> String = { "" },
     private val deviceNameProvider: () -> String = { "" },
     private val onPaired: (() -> Unit)? = null,
+    /** Concurrent pre-auth handshakes; connections past this are closed at once. */
+    private val maxAuthThreads: Int = MAX_AUTH_THREADS,
 ) {
 
     interface CredentialStore {
@@ -70,6 +77,18 @@ class WirelessTransportListener(
 
     companion object {
         const val DEFAULT_PORT = 17421
+
+        /**
+         * Pre-auth TLS handshakes run on a bounded pool: any LAN peer can open connections, and
+         * an unbounded pool let a connect storm grow threads without limit (ANR / OOM).
+         */
+        const val MAX_AUTH_THREADS = 16
+
+        /**
+         * Explicit, smaller-than-default stacks. Half the 1 MiB default rather than the relay
+         * pools' 256 KiB: these threads run the native TLS handshake and the session hand-off.
+         */
+        internal const val AUTH_THREAD_STACK_BYTES = 512L * 1024L
         private const val TLS_STORE_FILENAME = "tetherx_wireless_tls.p12"
         private const val PREFS_NAME = "tetherx_wireless_clients"
 
@@ -147,9 +166,15 @@ class WirelessTransportListener(
     private val running = AtomicBoolean(false)
     private val serverRef = AtomicReference<SSLServerSocket?>(null)
     private val acceptThread = AtomicReference<Thread?>(null)
-    private val clientExecutor = Executors.newCachedThreadPool { r ->
-        Thread(r, "tx-wifi-auth").apply { isDaemon = true }
-    }
+    private val clientExecutor = ThreadPoolExecutor(
+        0,
+        maxAuthThreads,
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        authThreadFactory(),
+        ThreadPoolExecutor.AbortPolicy(),
+    )
     private val rng = SecureRandom()
     private val pairTokenRef = AtomicReference(generatePairToken())
     private val fingerprintRef = AtomicReference("")
@@ -234,8 +259,22 @@ class WirelessTransportListener(
                 if (!running.get()) return
                 continue
             }
-            clientExecutor.execute {
-                handleClient(sock)
+            try {
+                clientExecutor.execute {
+                    handleClient(sock)
+                }
+            } catch (_: RejectedExecutionException) {
+                // All handshake slots busy: drop this peer; it can retry.
+                runCatching { sock.close() }
+            }
+        }
+    }
+
+    private fun authThreadFactory(): ThreadFactory {
+        val counter = AtomicInteger(1)
+        return ThreadFactory { runnable ->
+            Thread(null, runnable, "tx-wifi-auth-${counter.getAndIncrement()}", AUTH_THREAD_STACK_BYTES).apply {
+                isDaemon = true
             }
         }
     }
