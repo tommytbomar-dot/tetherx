@@ -28,6 +28,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import dev.tetherx.app.allowance.AllowanceHub
 import dev.tetherx.app.allowance.AllowancePlan
+import dev.tetherx.app.diag.DiagnosticsHub
 import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.net.SplitTunnelStore
 import dev.tetherx.app.service.DeviceProfile
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity(), TetherXActions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagnosticsHub.init(applicationContext)
         MainThreadWatchdog.start()
         enableEdgeToEdge()
         splitTunnelStore = SplitTunnelStore(this)

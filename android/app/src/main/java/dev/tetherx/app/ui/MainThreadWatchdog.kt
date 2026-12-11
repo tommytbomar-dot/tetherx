@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import dev.tetherx.app.diag.DiagnosticsHub
 
 /**
  * Logs the main thread's stack when it stops responding for [stallMs], before Android's
@@ -29,6 +30,8 @@ object MainThreadWatchdog {
                     val sb = StringBuilder("main thread stalled ${stalled}ms\n")
                     mainThread.stackTrace.take(60).forEach { sb.append("  at ").append(it).append('\n') }
                     Log.w("TxStall", sb.toString())
+                    // Same report into the diagnostics log / Doctor (survives as a persisted warning).
+                    runCatching { DiagnosticsHub.recordStall(stalled, sb.toString()) }
                 }
             }
         }, "tx-main-watchdog").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }.start()
