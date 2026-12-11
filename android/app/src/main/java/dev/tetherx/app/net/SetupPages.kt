@@ -189,7 +189,7 @@ $body
 
     private fun clientModeNote(): String = if (SetupProfiles.CLIENT_MODE_AVAILABLE) {
         "Apps that ignore the proxy (most games, some video apps) need TetherX client mode: install " +
-            "<a href=\"${SetupProfiles.PATH_APK}\">TetherX</a> on this device and turn on client mode."
+            "<a href=\"${SetupProfiles.PATH_APK}\">TetherX</a> on this device and turn on client mode (Android 10 or newer)."
     } else {
         "Apps that ignore Android's proxy setting (most games, some video apps) won't connect. " +
             "A TetherX client mode that covers every app isn't in this version yet."
@@ -201,7 +201,8 @@ $body
         val host = htmlEscape(net.safeHost)
         val port = net.httpPort.toString()
         val clientMode = if (SetupProfiles.CLIENT_MODE_AVAILABLE) {
-            "<p>After installing, open TetherX and choose <b>client mode</b>. Every app then uses the phone; no proxy setting needed.</p>"
+            "<p>After installing, open TetherX and choose <b>client mode</b>. Every app then uses the phone; no proxy setting needed. " +
+                "Needs Android 10 or newer: on older Fire TV sticks (3rd Gen, Lite, 4K Max 1st Gen) use the proxy setting below.</p>"
         } else {
             "<p class=\"warn\">This TetherX version has no TV client mode yet, so the app alone won't share the phone's internet. " +
                 "Set the TV's proxy instead (below).</p>"

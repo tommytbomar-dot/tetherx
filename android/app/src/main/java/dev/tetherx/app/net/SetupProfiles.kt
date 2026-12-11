@@ -72,7 +72,7 @@ object SetupProfiles {
      * Whether the served APK has TV/Android client mode (one VPN that sends every app through
      * the phone). Pages only promise it when true. Flip this when client mode ships.
      */
-    const val CLIENT_MODE_AVAILABLE = false
+    const val CLIENT_MODE_AVAILABLE = true
 
     private const val PROFILE_ID_PREFIX = "dev.tetherx.app.setup"
 

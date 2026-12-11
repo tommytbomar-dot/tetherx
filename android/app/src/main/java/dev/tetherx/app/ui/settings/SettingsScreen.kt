@@ -1,5 +1,6 @@
 package dev.tetherx.app.ui.settings
 
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeveloperMode
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
@@ -50,10 +52,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import dev.tetherx.app.client.ClientVpnService
 import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.service.ServiceState
 import dev.tetherx.app.ui.ReadinessState
 import dev.tetherx.app.ui.TetherXActions
+import dev.tetherx.app.ui.client.ClientActivity
 import dev.tetherx.app.ui.components.GroupedCard
 import dev.tetherx.app.ui.components.IconAvatar
 import dev.tetherx.app.ui.components.SectionHeader
@@ -190,6 +194,24 @@ fun SettingsScreen(
 
             item(key = "h-allowance") { SectionHeader("Hotspot allowance") }
             item(key = "g-allowance") { AllowanceSettingsGroup(onSave = actions::saveAllowancePlan) }
+            if (ClientVpnService.isSupported) {
+                item(key = "h-client") { SectionHeader("Client mode") }
+                item(key = "g-client") {
+                    GroupedCard(
+                        rows = listOf(
+                            {
+                                SettingRow(
+                                    icon = Icons.Rounded.Devices,
+                                    title = "Use this device as a client",
+                                    subtitle = "Get internet from another phone running TetherX",
+                                    trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                                    onClick = { context.startActivity(Intent(context, ClientActivity::class.java)) },
+                                )
+                            },
+                        ),
+                    )
+                }
+            }
 
             item(key = "h-setup") { SectionHeader("Permissions") }
             item(key = "g-setup") {
