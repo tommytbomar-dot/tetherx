@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
@@ -28,6 +30,7 @@ import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import dev.tetherx.app.net.ProxyClientStats
+import dev.tetherx.app.net.SetupProfiles
 import dev.tetherx.app.service.ServiceState
 import dev.tetherx.app.transport.WifiDirectController
 
@@ -46,7 +49,11 @@ fun encodeQrMatrix(payload: String): BitMatrix? = runCatching {
     )
 }.getOrNull()
 
-/** "Scan to join" card: a standard Wi-Fi QR code any phone camera understands. */
+/**
+ * "Scan to join, then scan to set up" card: a standard Wi-Fi QR code any phone camera
+ * understands, then a QR for the setup page the phone's proxy serves, which sets the
+ * guest's proxy in one tap where the OS allows it (Apple profile, Windows/Linux paste line).
+ */
 @Composable
 fun JoinQrCard(serviceState: ServiceState) {
     val ssid = serviceState.wifiDirectSsid
@@ -54,6 +61,11 @@ fun JoinQrCard(serviceState: ServiceState) {
     if (ssid.isBlank()) return
     val payload = WifiDirectController.buildWifiQrPayload(ssid, pass)
     val matrix = remember(payload) { encodeQrMatrix(payload) } ?: return
+    val setupUrl = SetupProfiles.setupPageUrl(
+        host = serviceState.wifiDirectHost.ifBlank { WifiDirectController.DEFAULT_OWNER_IP },
+        httpPort = serviceState.wifiDirectHttpProxyPort,
+    )
+    val setupMatrix = remember(setupUrl) { encodeQrMatrix(setupUrl) }
 
     ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -62,36 +74,71 @@ fun JoinQrCard(serviceState: ServiceState) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = "Scan to join",
+                text = "Scan to join, then scan to set up",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Box(
-                modifier = Modifier
-                    .size(220.dp)
-                    .background(Color.White, RoundedCornerShape(8.dp)),
-            ) {
-                Canvas(modifier = Modifier.size(220.dp)) {
-                    val cell = size.width / matrix.width
-                    for (y in 0 until matrix.height) {
-                        for (x in 0 until matrix.width) {
-                            if (matrix[x, y]) {
-                                drawRect(
-                                    color = Color.Black,
-                                    topLeft = Offset(x * cell, y * cell),
-                                    size = Size(cell + 0.5f, cell + 0.5f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            QrStepLabel("1. Join the Wi-Fi")
+            QrTile(matrix, description = "Wi-Fi QR code")
             Text(
-                text = "Point a phone or tablet camera here to join \"$ssid\". Then set its proxy (see Add a device).",
+                text = "Point a phone or tablet camera here to join \"$ssid\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (setupMatrix != null) {
+                QrStepLabel("2. Set up the proxy")
+                QrTile(setupMatrix, description = "Setup page QR code")
+                Text(
+                    text = setupUrl,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Once joined, scan this on the same device (or type the address). iPhone, iPad " +
+                        "and Mac get a one-tap profile; Windows and Linux get a line to paste; other " +
+                        "devices get short steps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrStepLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** White QR tile. Screen readers get a fixed label, never the payload (it holds the password). */
+@Composable
+private fun QrTile(matrix: BitMatrix, description: String) {
+    Box(
+        modifier = Modifier
+            .size(220.dp)
+            .background(Color.White, RoundedCornerShape(8.dp))
+            .clearAndSetSemantics { contentDescription = description },
+    ) {
+        Canvas(modifier = Modifier.size(220.dp)) {
+            val cell = size.width / matrix.width
+            for (y in 0 until matrix.height) {
+                for (x in 0 until matrix.width) {
+                    if (matrix[x, y]) {
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset(x * cell, y * cell),
+                            size = Size(cell + 0.5f, cell + 0.5f),
+                        )
+                    }
+                }
+            }
         }
     }
 }

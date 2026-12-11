@@ -1,6 +1,7 @@
 package dev.tetherx.app.net
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -67,6 +68,10 @@ class StandaloneProxyServer(
     private val maxConnectionsPerClient: Int = DEFAULT_MAX_CONNECTIONS_PER_CLIENT,
     /** Simultaneous client connections allowed in total. */
     private val maxConnectionsTotal: Int = DEFAULT_MAX_CONNECTIONS_TOTAL,
+    /** Wi-Fi Direct name + password for the setup page and Apple profile; null until the group is up. */
+    private val wifiCredentialsProvider: () -> WifiCredentials? = { null },
+    /** This app's own APK for `/tetherx.apk`, or null when it can't be shared. Called on a pool thread. */
+    private val apkFileProvider: () -> File? = { null },
 ) {
     companion object {
         const val DEFAULT_HTTP_PORT = 8282
@@ -525,7 +530,9 @@ class StandaloneProxyServer(
             return
         }
 
-        val cleanPath = target.substringBefore('?')
+        // Requests for this server itself: origin-form, or absolute-form naming this host and
+        // port (sent by devices whose proxy is already the phone). Anything else is proxied.
+        val cleanPath = SetupRoutes.localPath(target, boundHttpPort, ::isSelfHost) ?: target.substringBefore('?')
         if (method == "GET" && (cleanPath == "/proxy.pac" || cleanPath == "/wpad.dat")) {
             val pacBody = buildPacScript(pacHostProvider().ifBlank { DEFAULT_PAC_HOST }, boundHttpPort, boundSocksPort)
             writeHttpResponse(
@@ -536,7 +543,7 @@ class StandaloneProxyServer(
             )
             return
         }
-        if (method == "GET" && (cleanPath == "/" || cleanPath == "/status")) {
+        if (method == "GET" && cleanPath == "/status") {
             val host = pacHostProvider().ifBlank { DEFAULT_PAC_HOST }
             val html = buildInfoPage(host, boundHttpPort, boundSocksPort)
             writeHttpResponse(
@@ -547,6 +554,7 @@ class StandaloneProxyServer(
             )
             return
         }
+        if (serveSetupRoute(method, cleanPath, headers, rawOut)) return
 
         val parsedTarget = parseHttpProxyTarget(target, headers)
         if (parsedTarget == null) {
@@ -612,6 +620,36 @@ class StandaloneProxyServer(
             activeSockets.remove(upstream)
             runCatching { upstream.close() }
         }
+    }
+
+    private fun isSelfHost(host: String): Boolean =
+        host == DEFAULT_PAC_HOST || host == runCatching { pacHostProvider() }.getOrNull()?.lowercase(Locale.US)
+
+    /** One-tap setup page, Apple profile, scripts and APK (see [SetupRoutes]). True if answered. */
+    private fun serveSetupRoute(
+        method: String,
+        path: String,
+        headers: List<Pair<String, String>>,
+        out: OutputStream,
+    ): Boolean {
+        val reply = SetupRoutes.route(
+            method = method,
+            path = path,
+            userAgent = headers.firstOrNull { it.first.equals("user-agent", ignoreCase = true) }?.second,
+            network = {
+                val creds = runCatching { wifiCredentialsProvider() }.getOrNull()
+                SetupNetwork(
+                    ssid = creds?.ssid.orEmpty(),
+                    passphrase = creds?.passphrase.orEmpty(),
+                    host = pacHostProvider().ifBlank { DEFAULT_PAC_HOST },
+                    httpPort = boundHttpPort,
+                    socksPort = boundSocksPort,
+                )
+            },
+            apkFile = apkFileProvider,
+        ) ?: return false
+        runCatching { reply.writeTo(out, headOnly = method == "HEAD") }
+        return true
     }
 
     private fun handleSocksClient(client: Socket, clientKey: String) {
