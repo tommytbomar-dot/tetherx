@@ -271,6 +271,29 @@ class StandaloneProxyServerTest {
     }
 
     @Test
+    fun perDeviceUsageIsCounted() {
+        val px = startProxy()
+        connectTo(px.boundHttpPort).use { s ->
+            s.getOutputStream().write(
+                "GET http://localhost:${origin.localPort}/x HTTP/1.1\r\nHost: localhost:${origin.localPort}\r\n\r\n".toByteArray(),
+            )
+            s.getOutputStream().flush()
+            s.getInputStream().readBytes()
+        }
+        var stats = px.clientStats()
+        val deadline = System.currentTimeMillis() + 2000
+        while ((stats.isEmpty() || stats[0].rxBytes == 0L || stats[0].activeConnections != 0) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20); stats = px.clientStats()
+        }
+        assertEquals(1, stats.size)
+        assertEquals("127.0.0.1", stats[0].address)
+        assertTrue(stats[0].rxBytes > 0)
+        assertTrue(stats[0].txBytes > 0)
+        assertEquals(0, stats[0].activeConnections)
+        assertEquals("192.168.49.7", StandaloneProxyServer.displayHost(InetAddress.getByName("::ffff:192.168.49.7")))
+    }
+
+    @Test
     fun socksUdpHeaderRejectsFragmentsAndJunk() {
         assertNull(StandaloneProxyServer.parseSocksUdpHeader(byteArrayOf(0, 0, 1, 1, 1, 2, 3, 4, 0, 53), 10))
         assertNull(StandaloneProxyServer.parseSocksUdpHeader(byteArrayOf(0, 0, 0, 1, 1, 2), 6))

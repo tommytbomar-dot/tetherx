@@ -723,6 +723,12 @@ private fun DashboardScreen(
 
             if (serviceState.wifiDirectHotspotEnabled) {
                 item {
+                    JoinQrCard(serviceState = serviceState)
+                }
+                item {
+                    ConnectedDevicesCard(serviceState = serviceState)
+                }
+                item {
                     AddDeviceCard(serviceState = serviceState)
                 }
             }

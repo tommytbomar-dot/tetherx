@@ -30,6 +30,15 @@ data class StandaloneProxyStats(
     val totalConnections: Long = 0L,
 )
 
+/** Data used by one device on the hotspot, keyed by its IPv4 address. */
+data class ProxyClientStats(
+    val address: String,
+    val rxBytes: Long,
+    val txBytes: Long,
+    val activeConnections: Int,
+    val lastSeenMs: Long,
+)
+
 /**
  * On-phone HTTP/HTTPS CONNECT + PAC + SOCKS5 proxy server bound to the active cellular
  * [OutboundNetwork]. Enables any device connected over Wi-Fi Direct (`192.168.49.1`)
@@ -107,6 +116,17 @@ class StandaloneProxyServer(
             return out.toByteArray()
         }
 
+        /** IPv4 text for IPv4 and IPv4-mapped IPv6 addresses, otherwise the host address. */
+        internal fun displayHost(addr: InetAddress): String {
+            if (addr is Inet6Address) {
+                val b = addr.address
+                if ((0 until 10).all { b[it].toInt() == 0 } && b[10].toInt() == -1 && b[11].toInt() == -1) {
+                    return InetAddress.getByAddress(b.copyOfRange(12, 16)).hostAddress ?: addr.hostAddress.orEmpty()
+                }
+            }
+            return addr.hostAddress.orEmpty()
+        }
+
         /** Compares hosts, treating IPv4-mapped IPv6 and IPv4 as equal. */
         internal fun sameHost(a: InetAddress, b: InetAddress): Boolean {
             fun v4(x: InetAddress): ByteArray? = when {
@@ -167,6 +187,30 @@ class StandaloneProxyServer(
     private val txBytes = AtomicLong(0L)
     private val activeConnections = AtomicInteger(0)
     private val totalConnections = AtomicLong(0L)
+
+    private class ClientUsage {
+        val rx = AtomicLong(0L)
+        val tx = AtomicLong(0L)
+        val active = AtomicInteger(0)
+        @Volatile var lastSeenMs: Long = System.currentTimeMillis()
+    }
+
+    private val clientUsage = ConcurrentHashMap<String, ClientUsage>()
+
+    private fun usageFor(addr: InetAddress?): ClientUsage? {
+        val key = displayHost(addr ?: return null)
+        return clientUsage.computeIfAbsent(key) { ClientUsage() }.also {
+            it.lastSeenMs = System.currentTimeMillis()
+        }
+    }
+
+    /** Per-device usage since the proxy started, busiest first. */
+    fun clientStats(): List<ProxyClientStats> =
+        clientUsage.entries
+            .map { (addr, u) ->
+                ProxyClientStats(addr, u.rx.get(), u.tx.get(), u.active.get().coerceAtLeast(0), u.lastSeenMs)
+            }
+            .sortedByDescending { it.rxBytes + it.txBytes }
 
     val isRunning: Boolean
         get() = running.get()
@@ -394,6 +438,7 @@ class StandaloneProxyServer(
             upOut.write(headerBytes)
             upOut.flush()
             txBytes.addAndGet(headerBytes.size.toLong())
+            usageFor(client.inetAddress)?.tx?.addAndGet(headerBytes.size.toLong())
 
             // Upstream was told `Connection: close`; once its response ends, tear down the
             // client too so keep-alive clients don't pipeline a request to the wrong host.
@@ -518,6 +563,8 @@ class StandaloneProxyServer(
         }
 
         val clientUdpPort = AtomicInteger(0)
+        val usage = usageFor(clientAddr)
+        usage?.active?.incrementAndGet()
         val resolved = ConcurrentHashMap<String, InetAddress>()
         activeConnections.incrementAndGet()
         totalConnections.incrementAndGet()
@@ -560,6 +607,7 @@ class StandaloneProxyServer(
                     runCatching {
                         upstream.send(DatagramPacket(buf, parsed.headerLength, len, target, parsed.port))
                         txBytes.addAndGet(len.toLong())
+                        usage?.tx?.addAndGet(len.toLong())
                     }
                 }
             }
@@ -579,6 +627,7 @@ class StandaloneProxyServer(
                     runCatching {
                         relay.send(DatagramPacket(out, out.size, clientAddr, port))
                         rxBytes.addAndGet(pkt.length.toLong())
+                        usage?.rx?.addAndGet(pkt.length.toLong())
                     }
                 }
             }
@@ -593,6 +642,7 @@ class StandaloneProxyServer(
         } finally {
             runCatching { relay.close() }
             runCatching { upstream.close() }
+            usage?.active?.decrementAndGet()
             activeConnections.decrementAndGet()
         }
     }
@@ -623,6 +673,8 @@ class StandaloneProxyServer(
 
     private fun relayBidirectional(client: Socket, upstream: Socket, closeOnDownstreamEof: Boolean = false) {
         val pool = executor ?: return
+        val usage = usageFor(client.inetAddress)
+        usage?.active?.incrementAndGet()
         activeConnections.incrementAndGet()
         totalConnections.incrementAndGet()
         try {
@@ -634,7 +686,7 @@ class StandaloneProxyServer(
             val done = AtomicBoolean(false)
             val downstreamTask = pool.submit {
                 try {
-                    copyStream(upIn, clientOut, rxBytes)
+                    copyStream(upIn, clientOut, rxBytes, usage?.rx)
                 } finally {
                     done.set(true)
                     if (closeOnDownstreamEof) {
@@ -647,18 +699,20 @@ class StandaloneProxyServer(
                 }
             }
             try {
-                copyStream(clientIn, upOut, txBytes)
+                copyStream(clientIn, upOut, txBytes, usage?.tx)
             } finally {
                 runCatching { upstream.shutdownOutput() }
                 runCatching { client.shutdownInput() }
             }
             runCatching { downstreamTask.get() }
         } finally {
+            usage?.active?.decrementAndGet()
+            usage?.lastSeenMs = System.currentTimeMillis()
             activeConnections.decrementAndGet()
         }
     }
 
-    private fun copyStream(input: InputStream, output: OutputStream, counter: AtomicLong) {
+    private fun copyStream(input: InputStream, output: OutputStream, counter: AtomicLong, perClient: AtomicLong? = null) {
         val buf = copyBuffer.get()!!
         while (running.get()) {
             val read = try {
@@ -673,6 +727,7 @@ class StandaloneProxyServer(
                 output.write(buf, 0, read)
                 output.flush()
                 counter.addAndGet(read.toLong())
+                perClient?.addAndGet(read.toLong())
             } catch (_: IOException) {
                 break
             }

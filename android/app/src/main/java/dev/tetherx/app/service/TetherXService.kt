@@ -19,6 +19,9 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.BatteryManager
 import android.os.Binder
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -36,6 +39,7 @@ import dev.tetherx.app.net.SplitTunnelPolicy
 import dev.tetherx.app.net.SplitTunnelStore
 import dev.tetherx.app.net.StandaloneProxyServer
 import dev.tetherx.app.net.StandaloneProxyStats
+import dev.tetherx.app.net.ProxyClientStats
 import dev.tetherx.app.proto.TxProto
 import dev.tetherx.app.transport.AdbTransportListener
 import dev.tetherx.app.transport.AoaTransportHandler
@@ -99,6 +103,8 @@ data class ServiceState(
     val wifiDirectPacUrl: String = "",
     val wifiDirectClientCount: Int = 0,
     val wifiDirectActiveConnections: Int = 0,
+    val wifiDirectDevices: List<ProxyClientStats> = emptyList(),
+    val wifiDirectClientNames: List<String> = emptyList(),
     val wifiDirectError: String? = null,
     val lastError: String? = null,
 )
@@ -212,6 +218,8 @@ class TetherXService : VpnService() {
         private const val MAIN_ACTIVITY_CLASS = "dev.tetherx.app.ui.MainActivity"
 
         const val ACTION_START = "dev.tetherx.app.action.START"
+        private const val HOTSPOT_PREFS = "tetherx_hotspot"
+        private const val PREF_WIFI_DIRECT_ON = "wifi_direct_on"
         const val ACTION_STOP = "dev.tetherx.app.action.STOP"
         const val ACTION_ATTACH_AOA = "dev.tetherx.app.action.ATTACH_AOA"
         const val ACTION_START_WIRELESS = "dev.tetherx.app.action.START_WIRELESS"
@@ -526,6 +534,7 @@ class TetherXService : VpnService() {
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var notificationManager: NotificationManager
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiDirectWifiLock: WifiManager.WifiLock? = null
 
     private val physicalNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
     private val physicalNetwork = AtomicReference<Network?>(null)
@@ -667,12 +676,14 @@ class TetherXService : VpnService() {
             }
 
             ACTION_START_WIFI_DIRECT -> {
+                rememberWifiDirectHotspot(true)
                 ensureRunningForeground()
                 startWifiDirectHotspot()
                 return START_STICKY
             }
 
             ACTION_STOP_WIFI_DIRECT -> {
+                rememberWifiDirectHotspot(false)
                 stopWifiDirectHotspot()
                 return START_STICKY
             }
@@ -822,6 +833,49 @@ class TetherXService : VpnService() {
         _stateFlow.value = nextState
         startForegroundWithNotification(buildStatusNotification(nextState))
         startAdbListener()
+        restoreWifiDirectHotspotIfRemembered()
+    }
+
+    /**
+     * Brings the Wi-Fi Direct hotspot back after the app restarts (update, crash, reboot)
+     * if the user left it on. Only an explicit "turn off" forgets it.
+     */
+    private fun restoreWifiDirectHotspotIfRemembered() {
+        if (wifiDirectHotspotEnabled.get()) return
+        if (!hotspotPrefs().getBoolean(PREF_WIFI_DIRECT_ON, false)) return
+        if (!hasWifiDirectPermission()) return
+        startWifiDirectHotspot()
+    }
+
+    private fun hotspotPrefs() = getSharedPreferences(HOTSPOT_PREFS, MODE_PRIVATE)
+
+    private fun rememberWifiDirectHotspot(on: Boolean) {
+        runCatching { hotspotPrefs().edit().putBoolean(PREF_WIFI_DIRECT_ON, on).apply() }
+    }
+
+    private fun hasWifiDirectPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Keeps the Wi-Fi radio out of power save while devices use the hotspot with the screen off. */
+    @Suppress("DEPRECATION")
+    private fun acquireWifiDirectWifiLock() {
+        runCatching {
+            val lock = wifiDirectWifiLock ?: applicationContext.getSystemService(WifiManager::class.java)
+                ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TetherX::WifiDirect")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wifiDirectWifiLock = it }
+            if (lock != null && !lock.isHeld) lock.acquire()
+        }
+    }
+
+    private fun releaseWifiDirectWifiLock() {
+        runCatching { wifiDirectWifiLock?.takeIf { it.isHeld }?.release() }
     }
 
     private fun stopServiceAndSession() {
@@ -963,6 +1017,7 @@ class TetherXService : VpnService() {
             return
         }
         acquireWakeLock()
+        acquireWifiDirectWifiLock()
         requestCellularNetworkHold()
         reselectPhysicalNetwork()
         ensureWifiDirectGroupStarted()
@@ -981,6 +1036,7 @@ class TetherXService : VpnService() {
             proxy.start()
         }.onFailure { err ->
             wifiDirectHotspotEnabled.set(false)
+            releaseWifiDirectWifiLock()
             if (!wirelessEnabled.get()) {
                 wifiDirectController?.stopGroup()
                 latestWifiDirectInfo = WifiDirectInfo()
@@ -1005,6 +1061,7 @@ class TetherXService : VpnService() {
 
     private fun stopWifiDirectHotspot() {
         val wasEnabled = wifiDirectHotspotEnabled.getAndSet(false)
+        releaseWifiDirectWifiLock()
         standaloneProxyServer?.stop()
         standaloneProxyServer = null
         lastStandaloneRxBytes = 0L
@@ -1030,6 +1087,8 @@ class TetherXService : VpnService() {
                 wifiDirectPacUrl = "",
                 wifiDirectClientCount = 0,
                 wifiDirectActiveConnections = 0,
+                wifiDirectDevices = emptyList(),
+                wifiDirectClientNames = emptyList(),
                 wifiDirectError = null,
                 rxBytes = if (currentSession == null) 0L else it.rxBytes,
                 txBytes = if (currentSession == null) 0L else it.txBytes,
@@ -1069,6 +1128,8 @@ class TetherXService : VpnService() {
                 wifiDirectPacUrl = pacUrl,
                 wifiDirectClientCount = info.clientCount,
                 wifiDirectActiveConnections = st.activeConnections,
+                wifiDirectDevices = proxy?.clientStats().orEmpty(),
+                wifiDirectClientNames = info.clients,
                 wifiDirectError = info.error,
             )
         }
