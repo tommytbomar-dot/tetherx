@@ -1,9 +1,13 @@
 package dev.tetherx.app.net
 
 import android.net.Network
+import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import dev.tetherx.app.proto.ReplayGapException
+import dev.tetherx.app.proto.ResumeProto
+import dev.tetherx.app.proto.ResumeStream
 import dev.tetherx.app.proto.TxFrame
 import dev.tetherx.app.proto.TxProto
 import dev.tetherx.app.service.SessionEngine
@@ -55,6 +59,19 @@ interface FrameSink {
     fun sendTcpClose(streamId: Int, closeFlags: Byte): Boolean
     fun sendUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload): Boolean
     fun sendIcmpReply(seqId: Int, payload: TxProto.IcmpPayload): Boolean
+
+    /** Control-priority raw frame (session resume: RESUME, TCP_ACK). */
+    fun sendCtrlFrame(frame: TxFrame): Boolean = false
+}
+
+/** Sink of a dead link: everything fails, so nothing is sent while streams are parked. */
+object DeadFrameSink : FrameSink {
+    override fun sendTcpOpenAck(streamId: Int, statusCode: Long, initialWindow: Long) = false
+    override fun sendTcpData(streamId: Int, data: ByteArray) = false
+    override fun sendTcpWindow(streamId: Int, creditDelta: Long) = false
+    override fun sendTcpClose(streamId: Int, closeFlags: Byte) = false
+    override fun sendUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload) = false
+    override fun sendIcmpReply(seqId: Int, payload: TxProto.IcmpPayload) = false
 }
 
 class LambdaFrameSink(
@@ -94,6 +111,11 @@ class LambdaFrameSink(
         sendFrame(TxProto.encodeIcmp(TxProto.TYPE_ICMP_REPLY, seqId, payload))
         return true
     }
+
+    override fun sendCtrlFrame(frame: TxFrame): Boolean {
+        sendFrame(frame)
+        return true
+    }
 }
 
 class SessionEngineFrameSink(
@@ -116,6 +138,9 @@ class SessionEngineFrameSink(
 
     override fun sendIcmpReply(seqId: Int, payload: TxProto.IcmpPayload): Boolean =
         session.sendIcmpReply(seqId, payload)
+
+    override fun sendCtrlFrame(frame: TxFrame): Boolean =
+        session.sendFrame(frame, highPriority = true)
 }
 
 /**
@@ -126,13 +151,16 @@ class SessionEngineFrameSink(
  */
 class ForwardProxyEngine(
     private val outboundNetworkProvider: () -> OutboundNetwork?,
-    private val frameSink: FrameSink,
+    frameSink: FrameSink,
     private val socketFactory: () -> Socket = { Socket() },
     private val datagramSocketFactory: () -> DatagramSocket = { DatagramSocket() },
     private val icmpProbe: (OutboundNetwork, TxProto.IcmpPayload) -> ByteArray? = ::defaultIcmpProbe,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val udpIdleTimeoutMs: Long = DEFAULT_UDP_IDLE_TIMEOUT_MS,
     private val windowRetryDelayMs: Long = DEFAULT_WINDOW_RETRY_DELAY_MS,
+    /** Applied to each connected outbound TCP socket (TCP_NOTSENT_LOWAT / SO_SNDBUF). */
+    private val socketTuner: (Socket) -> Unit = ::tuneUploadSocket,
+    private val nanoTime: () -> Long = { System.nanoTime() },
 ) {
     constructor(
         networkProvider: () -> Network?,
@@ -154,6 +182,11 @@ class ForwardProxyEngine(
         const val DEFAULT_UDP_IDLE_TIMEOUT_MS = 60_000L
         const val DNS_UDP_IDLE_TIMEOUT_MS = 5_000L
         const val DEFAULT_WINDOW_RETRY_DELAY_MS = 20L
+        const val DEFAULT_PARK_BUDGET_BYTES = 4L * 1024 * 1024
+        /** (MaxPayloadBytes - header) / entry, as Go maxResumeEntries. */
+        const val MAX_RESUME_ENTRIES = (262_144 - 4) / 19
+        private const val TCP_ACK_EVERY_BYTES = 64L * 1024
+        private const val TCP_ACK_TICK_MS = 2_000L
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val ICMP_TIMEOUT_MS = 2_000
         private const val UDP_SOCKET_READ_TIMEOUT_MS = 2_000
@@ -161,13 +194,42 @@ class ForwardProxyEngine(
         // unmapped one by one, and at download speed that churn starved the UI thread
         // (ANR "WaitingForGcToComplete"). Both the read buffer and each frame copy stay small.
         private const val MAX_TCP_CHUNK = 8 * 1024
-        private const val WINDOW_ACK_THRESHOLD = 256 * 1024L
+        /** Protocol guard only: a peer overrunning the credit it was granted gets RST. */
         private const val MAX_OUTBOUND_QUEUE_BYTES = 2L * TxProto.DEFAULT_STREAM_WINDOW
 
-        // Credit the phone grants the computer per stream (computer -> internet direction).
-        // 2 MiB x dozens of streams reopening after a reconnect spiked the heap to ~200 MB
-        // and froze the UI. 512 KiB still allows ~80 Mbps per stream at 50 ms RTT.
-        internal const val PHONE_RECEIVE_WINDOW = 512L * 1024
+        // Initial credit the phone grants the computer per stream (computer -> internet
+        // direction); afterwards [UploadCredit] keeps it near 100 ms of socket drain
+        // (64 KiB..1 MiB) so uploads queue in the laptop's fair queue, not on the phone.
+        internal const val PHONE_RECEIVE_WINDOW = UploadCredit.INITIAL_BYTES
+
+        /** Linux TCP_NOTSENT_LOWAT (uapi/linux/tcp.h); android.system.OsConstants lacks it. */
+        private const val TCP_NOTSENT_LOWAT = 25
+        /**
+         * Unsent bytes a cellular socket may hold: blocking write() waits above it (kernel
+         * >= 3.12), so the autotuned send buffer (MiBs on LTE) stops hiding seconds of
+         * queue. 64 KiB = ~110 ms at 4.7 Mbit/s, 5 ms of runway at 100 Mbit/s.
+         */
+        internal const val NOTSENT_LOWAT_BYTES = 64 * 1024
+        /** Used only if TCP_NOTSENT_LOWAT cannot be set; the kernel doubles it. */
+        private const val FALLBACK_SNDBUF_BYTES = 512 * 1024
+
+        /**
+         * Caps unsent data in the socket's kernel buffer. java.net.Socket has no fd getter,
+         * so this dups it via [ParcelFileDescriptor.fromSocket] (public API) and calls
+         * [Os.setsockoptInt] on the dup (same socket). Off-device (JVM tests) both fail and
+         * the stream simply runs untuned.
+         */
+        fun tuneUploadSocket(socket: Socket) {
+            val lowat = runCatching {
+                val pfd = ParcelFileDescriptor.fromSocket(socket) ?: error("socket has no fd")
+                try {
+                    Os.setsockoptInt(pfd.fileDescriptor, OsConstants.IPPROTO_TCP, TCP_NOTSENT_LOWAT, NOTSENT_LOWAT_BYTES)
+                } finally {
+                    pfd.close()
+                }
+            }.isSuccess
+            if (!lowat) runCatching { socket.sendBufferSize = FALLBACK_SNDBUF_BYTES }
+        }
         private const val TCP_SOCKET_RCVBUF = 512 * 1024
         private const val UDP_SOCKET_BUF_BYTES = 1024 * 1024
         private const val MAX_UDP_PACKET = 65_507
@@ -320,7 +382,16 @@ class ForwardProxyEngine(
     private class TcpStream(
         val streamId: Int,
         val sendWindow: CreditWindow,
+        /** Non-null when session resume was negotiated before the stream opened. */
+        val resume: ResumeStream? = null,
     ) {
+        /** OPEN_ACK(ok) was sent: the peer knows the stream, so it can be parked. */
+        val established = AtomicBoolean(false)
+        /** Serializes resume-tracked sends (data, FIN) against the resume retransmit. */
+        val sendLock = ReentrantLock()
+        /** Link on which a send failed; the reader waits for a different one. */
+        @Volatile var deadLink: Any? = null
+        @Volatile var lastAckSent: Long = 0L
         val socketRef = AtomicReference<Socket?>(null)
         val closed = AtomicBoolean(false)
         val remoteReadDone = AtomicBoolean(false)
@@ -334,7 +405,8 @@ class ForwardProxyEngine(
         var queuedBytes: Long = 0L
 
         val windowAckLock = Any()
-        var unackedWindowBytes: Long = 0L
+        /** Upload credit; mutated under [windowAckLock] (rate: writer thread). */
+        val upload = UploadCredit(PHONE_RECEIVE_WINDOW)
         var retryScheduled: Boolean = false
 
         fun attachSocket(socket: Socket): Boolean {
@@ -395,6 +467,213 @@ class ForwardProxyEngine(
 
     private val closed = AtomicBoolean(false)
     private val tcpStreams = ConcurrentHashMap<Int, TcpStream>()
+
+    // ---- Session resume (docs/session-resume.md) ----
+    // The engine outlives a SessionEngine when resume was negotiated: on link loss its
+    // established streams park (real sockets stay open, readers block so TCP backpressure
+    // applies), and a new SessionEngine adopts them via [adopt] + the RESUME exchange.
+
+    /** Current frame destination; [parked] blocks resume-tracked sends. Immutable snapshot. */
+    private class Link(val sink: FrameSink, val parked: Boolean)
+
+    private val linkLock = ReentrantLock()
+    private val linkCond = linkLock.newCondition()
+
+    @Volatile
+    private var link = Link(frameSink, parked = false)
+
+    private val frameSink: FrameSink get() = link.sink
+
+    /** Resume negotiated on the current (or, while parked, the lost) session. */
+    @Volatile
+    var resumeActive: Boolean = false
+        private set
+
+    val isParked: Boolean get() = link.parked
+
+    val isClosed: Boolean get() = closed.get()
+
+    private var parkEpoch = 0L
+    private var expiryTask: java.util.concurrent.ScheduledFuture<*>? = null
+    private val peerResume = LinkedHashMap<Int, ResumeProto.StreamState>()
+    @Volatile
+    private var awaitingPeerResume = false
+
+    private fun setLink(next: Link) {
+        linkLock.withLock {
+            link = next
+            linkCond.signalAll()
+        }
+    }
+
+    /** Waits for an unparked link other than the stream's failed one; null if the stream closed. */
+    private fun awaitLiveLink(stream: TcpStream): Link? = linkLock.withLock {
+        while (true) {
+            if (stream.closed.get() || closed.get()) return null
+            val l = link
+            if (!l.parked && l !== stream.deadLink) return l
+            try {
+                linkCond.await(500L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                if (stream.closed.get() || closed.get()) return null
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        null
+    }
+
+    /** Called once the handshake decided resume; new streams then track replay state. */
+    fun setResumeNegotiated(negotiated: Boolean) {
+        resumeActive = negotiated
+    }
+
+    /**
+     * Link lost with resume negotiated: keeps established resumable streams (and their
+     * sockets) for [windowMs], resets everything else. Returns false (caller must
+     * [closeAll]) when nothing can be parked or the replay budget is exceeded. Parking an
+     * already parked engine (a resume attempt whose link died too) keeps the first timer.
+     */
+    fun park(windowMs: Long, budgetBytes: Long = DEFAULT_PARK_BUDGET_BYTES, onExpired: () -> Unit = {}): Boolean {
+        if (closed.get()) return false
+        synchronized(peerResume) {
+            if (link.parked) {
+                setLink(Link(DeadFrameSink, parked = true))
+                awaitingPeerResume = false
+                peerResume.clear()
+                return true
+            }
+            if (!resumeActive) return false
+            setLink(Link(DeadFrameSink, parked = true))
+            for (stream in tcpStreams.values.toList()) {
+                if (stream.resume == null || !stream.established.get()) closeStream(stream, sendRst = false)
+            }
+            for (flow in udpFlows.values.toList()) flow.close()
+            udpFlows.clear()
+            val held = tcpStreams.values.sumOf { it.resume?.heldBytes()?.toLong() ?: 0L }
+            if (held > budgetBytes) return false
+            val epoch = ++parkEpoch
+            expiryTask?.cancel(false)
+            expiryTask = runCatching {
+                scheduler.schedule({ expire(epoch, onExpired) }, windowMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            }.getOrNull()
+            return true
+        }
+    }
+
+    private fun expire(epoch: Long, onExpired: () -> Unit) {
+        synchronized(peerResume) {
+            if (epoch != parkEpoch || !link.parked) return
+            dropParkedLocked(link.sink)
+        }
+        onExpired()
+    }
+
+    /** Resets every parked stream (no peer to tell) and leaves the engine usable on [sink]. */
+    private fun dropParkedLocked(sink: FrameSink) {
+        expiryTask?.cancel(false)
+        expiryTask = null
+        parkEpoch++
+        awaitingPeerResume = false
+        peerResume.clear()
+        for (stream in tcpStreams.values.toList()) closeStream(stream, sendRst = false)
+        setLink(Link(sink, parked = sink === DeadFrameSink))
+    }
+
+    /** A new SessionEngine takes over the parked streams; they stay parked until resumed. */
+    fun adopt(sink: FrameSink) {
+        synchronized(peerResume) {
+            if (link.parked) setLink(Link(sink, parked = true)) else setLink(Link(sink, parked = false))
+        }
+    }
+
+    /**
+     * Handshake outcome on the adopting session. [resumed]: the daemon claimed our token,
+     * so RESUME is exchanged; otherwise parked streams reset and the engine serves the new
+     * session fresh. Called on the session reader thread before any stream frame.
+     */
+    fun onHandshake(negotiated: Boolean, resumed: Boolean) {
+        synchronized(peerResume) {
+            resumeActive = negotiated
+            val l = link
+            if (!l.parked) return
+            if (!resumed) {
+                dropParkedLocked(l.sink)
+                return
+            }
+            val states = tcpStreams.values.mapNotNull { st ->
+                val rs = st.resume ?: return@mapNotNull null
+                synchronized(st.windowAckLock) { rs.state() }
+            }.sortedBy { it.streamId }
+            val chunks = states.chunked(MAX_RESUME_ENTRIES).ifEmpty { listOf(emptyList()) }
+            for ((i, c) in chunks.withIndex()) {
+                l.sink.sendCtrlFrame(ResumeProto.encodeResume(c, final = i == chunks.lastIndex))
+            }
+            awaitingPeerResume = true
+            peerResume.clear()
+        }
+    }
+
+    /** Peer RESUME frame; on FINAL retransmits, restores credit, resends FIN, then unparks. */
+    fun handleResume(entries: List<ResumeProto.StreamState>, final: Boolean) {
+        synchronized(peerResume) {
+            if (!awaitingPeerResume || !link.parked) return
+            for (e in entries) peerResume[e.streamId] = e
+            if (!final) return
+            awaitingPeerResume = false
+            val sink = link.sink
+            for (stream in tcpStreams.values.toList()) {
+                val rs = stream.resume
+                val peer = peerResume.remove(stream.streamId)
+                if (rs == null || peer == null) {
+                    closeStream(stream, sendRst = true, via = sink)
+                    continue
+                }
+                val ok = stream.sendLock.withLock {
+                    try {
+                        val plan = rs.resume(peer)
+                        var off = 0
+                        while (off < plan.retransmit.size) {
+                            val n = minOf(MAX_TCP_CHUNK, plan.retransmit.size - off)
+                            if (!sink.sendTcpData(stream.streamId, plan.retransmit.copyOfRange(off, off + n))) return@withLock false
+                            off += n
+                        }
+                        if (plan.resendFin) sink.sendTcpClose(stream.streamId, TxProto.TCP_CLOSE_FIN)
+                        stream.sendWindow.add(plan.creditAdd)
+                        true
+                    } catch (_: ReplayGapException) {
+                        false
+                    }
+                }
+                if (!ok) closeStream(stream, sendRst = true, via = sink)
+            }
+            for (id in peerResume.keys) sink.sendTcpClose(id, TxProto.TCP_CLOSE_RST)
+            peerResume.clear()
+            expiryTask?.cancel(false)
+            expiryTask = null
+            parkEpoch++
+            setLink(Link(sink, parked = false))
+        }
+        for (stream in tcpStreams.values.toList()) retryWindowFlush(stream)
+    }
+
+    fun handleTcpAck(streamId: Int, rxTotal: Long) {
+        tcpStreams[streamId]?.resume?.onAck(rxTotal)
+    }
+
+    /** Keepalive tick: cumulative TCP_ACK for streams that received data since the last one. */
+    fun sendPendingAcks() {
+        val l = link
+        if (l.parked || closed.get()) return
+        for (stream in tcpStreams.values) {
+            val rs = stream.resume ?: continue
+            val rx = rs.state().rxBytes
+            if (rx > stream.lastAckSent && l.sink.sendCtrlFrame(ResumeProto.encodeTcpAck(stream.streamId, rx))) {
+                stream.lastAckSent = rx
+            }
+        }
+    }
+
+    internal fun parkedStreamCount(): Int = if (link.parked) tcpStreams.size else 0
     private val udpFlows = ConcurrentHashMap<Int, UdpFlow>()
 
     // Bounded: unbounded cached pools grew to ~6,400 threads during reconnect bursts; every
@@ -416,6 +695,12 @@ class ForwardProxyEngine(
         Executors.newSingleThreadScheduledExecutor(daemonFactory("tx-fwd-sched"))
 
     init {
+        scheduler.scheduleWithFixedDelay(
+            { runCatching { sendPendingAcks() } },
+            TCP_ACK_TICK_MS,
+            TCP_ACK_TICK_MS,
+            TimeUnit.MILLISECONDS,
+        )
         if (udpIdleTimeoutMs > 0L) {
             val sweepPeriod = (udpIdleTimeoutMs / 6L).coerceIn(1_000L, 10_000L)
             scheduler.scheduleWithFixedDelay(
@@ -441,7 +726,11 @@ class ForwardProxyEngine(
 
         val initialPeerWindow =
             if (payload.initialWindow > 0L) payload.initialWindow else TxProto.INITIAL_WINDOW.toLong()
-        val stream = TcpStream(streamId, CreditWindow(initialPeerWindow))
+        val stream = TcpStream(
+            streamId,
+            CreditWindow(initialPeerWindow),
+            resume = if (resumeActive) ResumeStream(streamId) else null,
+        )
         if (tcpStreams.putIfAbsent(streamId, stream) != null) {
             frameSink.sendTcpOpenAck(streamId, STATUS_ADDR_IN_USE, 0L)
             return
@@ -488,6 +777,7 @@ class ForwardProxyEngine(
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
             }
+            runCatching { socketTuner(socket) }
         } catch (t: Throwable) {
             failOpen(stream, socket, mapSocketError(t))
             return
@@ -503,6 +793,7 @@ class ForwardProxyEngine(
             closeStream(stream, sendRst = false)
             return
         }
+        stream.established.set(true)
 
         runCatching {
             tcpExecutor.execute {
@@ -551,11 +842,13 @@ class ForwardProxyEngine(
 
                 when (item) {
                     is OutboundItem.Data -> {
+                        val startNs = nanoTime()
                         out.write(item.bytes)
                         val queueEmptyNow = stream.isOutboundEmpty()
                         if (queueEmptyNow) {
                             out.flush()
                         }
+                        stream.upload.onWritten(item.bytes.size.toLong(), startNs, nanoTime(), backlogged = !queueEmptyNow)
                         recordConsumedAndReplenish(stream, item.bytes.size.toLong(), force = queueEmptyNow)
                     }
 
@@ -586,7 +879,7 @@ class ForwardProxyEngine(
                 if (n < 0) {
                     stream.remoteReadDone.set(true)
                     if (stream.finSentToPeer.compareAndSet(false, true) && !stream.closed.get() && !closed.get()) {
-                        frameSink.sendTcpClose(stream.streamId, TxProto.TCP_CLOSE_FIN)
+                        if (!sendFin(stream)) return
                     }
                     if (stream.peerWriteDone.get()) {
                         closeStream(stream, sendRst = false)
@@ -602,7 +895,7 @@ class ForwardProxyEngine(
                         return
                     }
                     val chunk = buf.copyOfRange(off, off + grant)
-                    if (!frameSink.sendTcpData(stream.streamId, chunk)) {
+                    if (!sendData(stream, chunk)) {
                         closeStream(stream, sendRst = false)
                         return
                     }
@@ -616,18 +909,71 @@ class ForwardProxyEngine(
         }
     }
 
+    /**
+     * Sends one chunk socket -> peer. A resumable stream records it in its replay buffer
+     * first, waits while parked (the socket is then not read: TCP backpressure), and on a
+     * dead link keeps the chunk for retransmission instead of failing the stream.
+     */
+    private fun sendData(stream: TcpStream, chunk: ByteArray): Boolean {
+        val rs = stream.resume ?: return frameSink.sendTcpData(stream.streamId, chunk)
+        while (true) {
+            val l = awaitLiveLink(stream) ?: return false
+            val done = stream.sendLock.withLock {
+                if (link !== l || stream.closed.get()) return@withLock false
+                rs.onSend(chunk)
+                if (!l.sink.sendTcpData(stream.streamId, chunk)) stream.deadLink = l
+                true
+            }
+            if (done) return true
+        }
+    }
+
+    private fun sendFin(stream: TcpStream): Boolean {
+        val rs = stream.resume ?: run {
+            frameSink.sendTcpClose(stream.streamId, TxProto.TCP_CLOSE_FIN)
+            return true
+        }
+        while (true) {
+            val l = awaitLiveLink(stream) ?: return false
+            val done = stream.sendLock.withLock {
+                if (link !== l || stream.closed.get()) return@withLock false
+                rs.finSent = true
+                if (!l.sink.sendTcpClose(stream.streamId, TxProto.TCP_CLOSE_FIN)) stream.deadLink = l
+                true
+            }
+            if (done) return true
+        }
+    }
+
+    /** TCP_WINDOW for a stream; resumable streams hold credit while parked (flushed on resume). */
+    private fun sendWindowLocked(stream: TcpStream, pending: Long): Boolean? {
+        val l = link
+        val rs = stream.resume
+        if (rs != null && l.parked) return null
+        if (!l.sink.sendTcpWindow(stream.streamId, pending)) return false
+        rs?.onCreditIssued(pending)
+        return true
+    }
+
+    /**
+     * Grants upload credit as the socket drains: [UploadCredit] tops the stream's
+     * outstanding credit back up to ~100 ms of drain, never more.
+     */
     private fun recordConsumedAndReplenish(stream: TcpStream, consumedDelta: Long, force: Boolean) {
         if (consumedDelta <= 0L && !force) return
         synchronized(stream.windowAckLock) {
-            stream.unackedWindowBytes += consumedDelta
-            val pending = stream.unackedWindowBytes
-            if (pending <= 0L) return
-            if (pending < WINDOW_ACK_THRESHOLD && !force) return
-            if (frameSink.sendTcpWindow(stream.streamId, pending)) {
-                stream.unackedWindowBytes -= pending
-            } else {
-                scheduleWindowRetryLocked(stream)
-            }
+            stream.upload.consume(consumedDelta.coerceAtLeast(0L))
+            flushWindowLocked(stream, force)
+        }
+    }
+
+    private fun flushWindowLocked(stream: TcpStream, force: Boolean) {
+        val pending = stream.upload.grantDue(force)
+        if (pending <= 0L) return
+        when (sendWindowLocked(stream, pending)) {
+            true -> stream.upload.onGranted(pending)
+            false -> scheduleWindowRetryLocked(stream)
+            null -> Unit
         }
     }
 
@@ -651,19 +997,21 @@ class ForwardProxyEngine(
         if (stream.closed.get() || closed.get()) return
         synchronized(stream.windowAckLock) {
             stream.retryScheduled = false
-            val pending = stream.unackedWindowBytes
-            if (pending <= 0L) return
-            if (frameSink.sendTcpWindow(stream.streamId, pending)) {
-                stream.unackedWindowBytes -= pending
-            } else {
-                scheduleWindowRetryLocked(stream)
-            }
+            flushWindowLocked(stream, force = true)
         }
     }
 
     fun handleTcpData(streamId: Int, data: ByteArray) {
         if (closed.get() || data.isEmpty()) return
         val stream = tcpStreams[streamId] ?: return
+        stream.resume?.let { rs ->
+            val rx = rs.onReceive(data.size)
+            if (rx - stream.lastAckSent >= TCP_ACK_EVERY_BYTES && !link.parked &&
+                frameSink.sendCtrlFrame(ResumeProto.encodeTcpAck(streamId, rx))
+            ) {
+                stream.lastAckSent = rx
+            }
+        }
         if (!stream.enqueue(OutboundItem.Data(data))) {
             closeStream(stream, sendRst = true)
         }
@@ -671,7 +1019,9 @@ class ForwardProxyEngine(
 
     fun handleTcpWindow(streamId: Int, creditDelta: Long) {
         if (closed.get() || creditDelta <= 0L) return
-        tcpStreams[streamId]?.sendWindow?.add(creditDelta)
+        val stream = tcpStreams[streamId] ?: return
+        stream.resume?.onCreditReceived(creditDelta)
+        stream.sendWindow.add(creditDelta)
     }
 
     fun handleTcpClose(streamId: Int, closeFlags: Byte) {
@@ -680,11 +1030,12 @@ class ForwardProxyEngine(
         if (isRst) {
             closeStream(stream, sendRst = false)
         } else {
+            stream.resume?.finReceived = true
             stream.enqueue(OutboundItem.Fin)
         }
     }
 
-    private fun closeStream(stream: TcpStream, sendRst: Boolean) {
+    private fun closeStream(stream: TcpStream, sendRst: Boolean, via: FrameSink? = null) {
         val firstClose = stream.markClosed()
         stream.sendWindow.close()
         stream.wakeWriter()
@@ -695,8 +1046,9 @@ class ForwardProxyEngine(
         if (firstClose && sendRst && !closed.get() && stream.rstSentToPeer.compareAndSet(false, true)) {
             // RST is independent of a prior FIN: after remote EOF the peer keeps its write half open.
             stream.finSentToPeer.set(true)
-            frameSink.sendTcpClose(stream.streamId, TxProto.TCP_CLOSE_RST)
+            (via ?: frameSink).sendTcpClose(stream.streamId, TxProto.TCP_CLOSE_RST)
         }
+        linkLock.withLock { linkCond.signalAll() }
     }
 
     fun handleUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload) {
@@ -890,6 +1242,11 @@ class ForwardProxyEngine(
 
     fun closeAll() {
         if (!closed.compareAndSet(false, true)) return
+        synchronized(peerResume) {
+            expiryTask?.cancel(false)
+            expiryTask = null
+            awaitingPeerResume = false
+        }
 
         for (stream in tcpStreams.values.toList()) {
             closeStream(stream, sendRst = false)

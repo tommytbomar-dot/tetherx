@@ -106,6 +106,10 @@ object TxProto {
         val status: String = "",
         val error: String = "",
         @SerialName("user_agent") val userAgent: String = "",
+        // Session resume (docs/session-resume.md); defaults are omitted on the wire.
+        @SerialName("resume_token") val resumeToken: String = "",
+        val resumed: Boolean = false,
+        @SerialName("resume_window_ms") val resumeWindowMs: Int = 0,
     )
 
     @Serializable
@@ -129,6 +133,32 @@ object TxProto {
         @SerialName("rx_bytes") val rxBytes: Long = 0L,
         @EncodeDefault(EncodeDefault.Mode.ALWAYS)
         @SerialName("tx_bytes") val txBytes: Long = 0L,
+        // Signal coach (optional; omitted when null, ignored by old daemons).
+        val cell: CellStats? = null,
+        @SerialName("battery_temp_c") val batteryTempC: Double? = null,
+        val charging: Boolean? = null,
+        @SerialName("thermal_status") val thermalStatus: Int? = null,
+    )
+
+    /** Serving-cell radio quality (see internal/proto CellStats on the daemon). */
+    @Serializable
+    data class CellStats(
+        val rat: String? = null,
+        @SerialName("nr_state") val nrState: String? = null,
+        val carrier: String? = null,
+        val level: Int? = null,
+        val rsrp: Int? = null,
+        val rsrq: Int? = null,
+        val sinr: Int? = null,
+        val rssi: Int? = null,
+        @SerialName("nr_rsrp") val nrRsrp: Int? = null,
+        @SerialName("nr_rsrq") val nrRsrq: Int? = null,
+        @SerialName("nr_sinr") val nrSinr: Int? = null,
+        val band: String? = null,
+        val arfcn: Int? = null,
+        val pci: Int? = null,
+        @SerialName("cell_id") val cellId: Long? = null,
+        val note: String? = null,
     )
 
     data class TcpOpenPayload(

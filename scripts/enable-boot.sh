@@ -14,7 +14,28 @@
 # 3. Copies your TetherX Pro license (if you have one) to the system service's config.
 # 4. Enables the system service at boot and disables the per-user daemon, so the two never
 #    start together and fight over the phone.
+# 5. Installs/updates the PolicyKit rule (packaging/linux/49-tetherx.rules) that lets the
+#    daemon keep the laptop awake ([power] keep_awake) and set DNS. polkitd reloads it itself.
+# 6. Checks NetworkManager hotspot (AP-mode) connections for connection.autoconnect=no, which
+#    stops the hotspot coming back after suspend. Prints the fix; --hotspot-autoconnect applies it.
+#
+# Options:
+#   --hotspot-autoconnect   set connection.autoconnect yes on every AP-mode Wi-Fi connection
+#   --socket-group          add the invoking user to group "tetherx" (CLI access to
+#                           /run/tetherx/tetherx.sock; log out and back in afterwards)
 set -eu
+
+FIX_HOTSPOT=0
+ADD_GROUP=0
+for arg in "$@"; do
+    case "$arg" in
+        --hotspot-autoconnect) FIX_HOTSPOT=1 ;;
+        --socket-group) ADD_GROUP=1 ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run with sudo (sudo sh $0) or pkexec (pkexec sh $0)" >&2
@@ -60,6 +81,53 @@ if [ -f "$LIC" ]; then
     install -d -o tetherx -g tetherx -m 0755 /etc/tetherx
     install -o tetherx -g tetherx -m 0600 "$LIC" /etc/tetherx/license.key
     echo "Pro license copied for the system service."
+fi
+
+# PolicyKit rule: keep-awake inhibitor + DNS/NetworkManager for the tetherx user.
+# Rewritten only when it differs, so re-running is a no-op.
+POLKIT_SRC="$SCRIPT_DIR/../packaging/linux/49-tetherx.rules"
+POLKIT_DST=/etc/polkit-1/rules.d/49-tetherx.rules
+if [ -f "$POLKIT_SRC" ]; then
+    if cmp -s "$POLKIT_SRC" "$POLKIT_DST" 2>/dev/null; then
+        echo "PolicyKit rule already up to date ($POLKIT_DST)."
+    else
+        install -d -m 0755 /etc/polkit-1/rules.d
+        install -o root -g root -m 0644 "$POLKIT_SRC" "$POLKIT_DST"
+        echo "PolicyKit rule installed ($POLKIT_DST); polkitd picks it up without a restart."
+    fi
+else
+    echo "warning: $POLKIT_SRC not found; install the rule with 'sudo tetherx setup-linux'." >&2
+fi
+
+# Optional: let the invoking user drive the system daemon from the CLI.
+if [ "$ADD_GROUP" = 1 ]; then
+    if id -nG "$OWNER" | tr ' ' '\n' | grep -qx tetherx; then
+        echo "$OWNER is already in group tetherx."
+    else
+        usermod -aG tetherx "$OWNER"
+        echo "Added $OWNER to group tetherx (log out and back in to use it)."
+    fi
+fi
+
+# NetworkManager hotspots with autoconnect=no do not come back after suspend/resume.
+if command -v nmcli >/dev/null 2>&1; then
+    nmcli -g UUID,TYPE connection show 2>/dev/null | while IFS=: read -r uuid typ; do
+        [ "$typ" = 802-11-wireless ] || continue
+        mode=$(nmcli -g 802-11-wireless.mode connection show uuid "$uuid" 2>/dev/null || true)
+        [ "$mode" = ap ] || continue
+        auto=$(nmcli -g connection.autoconnect connection show uuid "$uuid" 2>/dev/null || true)
+        name=$(nmcli -g connection.id connection show uuid "$uuid" 2>/dev/null || echo "$uuid")
+        if [ "$auto" = yes ]; then
+            echo "Hotspot '$name': autoconnect already on."
+        elif [ "$FIX_HOTSPOT" = 1 ]; then
+            nmcli connection modify uuid "$uuid" connection.autoconnect yes
+            echo "Hotspot '$name': autoconnect turned on (returns after suspend)."
+        else
+            echo "Hotspot '$name' has autoconnect=$auto, so it won't come back after suspend. Fix:"
+            echo "    nmcli connection modify '$name' connection.autoconnect yes"
+            echo "  (or re-run this script with --hotspot-autoconnect)"
+        fi
+    done
 fi
 
 systemctl daemon-reload            # reloads unit files only; running services are untouched

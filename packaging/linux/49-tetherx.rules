@@ -6,3 +6,17 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 });
+
+// Let the tetherx service user keep the laptop awake while phones share internet
+// (logind "sleep"/"idle" block inhibitors). A system service has no login session,
+// so polkit applies allow_any, which is auth_admin_keep for inhibit-block-sleep.
+// Lid close and critical battery still suspend/power off: logind ignores sleep
+// inhibitors for the lid by default and UPower's critical action skips them.
+polkit.addRule(function(action, subject) {
+    if (subject.user === "tetherx" &&
+        (action.id === "org.freedesktop.login1.inhibit-block-sleep" ||
+         action.id === "org.freedesktop.login1.inhibit-block-idle" ||
+         action.id === "org.freedesktop.login1.inhibit-delay-sleep")) {
+        return polkit.Result.YES;
+    }
+});

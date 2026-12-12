@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultConfigAndRoundTrip(t *testing.T) {
@@ -144,5 +145,42 @@ func TestLeaseStoreValidationAndRange(t *testing.T) {
 	}
 	if _, _, err := s.Allocate("dev-overflow"); err == nil {
 		t.Fatal("expected error when lease pool is exhausted")
+	}
+}
+
+func TestBondingModeCompat(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		sticky     time.Duration
+	}{
+		{"[network]\nbonding = false\n", "off", 10 * time.Minute},
+		{"[network]\nbonding = true\n", "auto", 10 * time.Minute},
+		{"[network]\nbonding = true\nbonding_mode = \"spread\"\n", "spread", 10 * time.Minute},
+		{"[network]\nbonding = false\nbonding_mode = \"spread\"\n", "off", 10 * time.Minute},
+		{"[network]\nbonding_mode = \"Auto\"\nbonding_sticky_minutes = 3\n", "auto", 3 * time.Minute},
+		{"[network]\nbonding = true\nbonding_mode = \"off\"\nbonding_sticky_minutes = -1\n", "off", 0},
+		{"", "off", 10 * time.Minute},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Network.EffectiveBondingMode(); got != tc.want {
+			t.Errorf("%q: mode %q, want %q", tc.body, got, tc.want)
+		}
+		if got := cfg.Network.BondingSticky(); got != tc.sticky {
+			t.Errorf("%q: sticky %v, want %v", tc.body, got, tc.sticky)
+		}
+	}
+}
+
+func TestDefaultSessionResumeOff(t *testing.T) {
+	// Experimental until tested live against the 1.3.0 phone app.
+	if Default().Network.SessionResume {
+		t.Fatal("network.session_resume should default to false")
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mdns "github.com/miekg/dns"
@@ -24,9 +25,13 @@ import (
 
 const (
 	defaultUpstreamTimeout = 10 * time.Second
-	ewmaAlpha              = 0.3
-	maxCooldown            = 30 * time.Second
-	baseCooldown           = 2 * time.Second
+	// Tight per-hop timeouts so a socket through a dead phone fails fast instead of
+	// hanging until the client gives up; healthy DoH/DoT answers in well under 1 s.
+	dialTimeout       = 3 * time.Second
+	maxAttemptTimeout = 2500 * time.Millisecond
+	ewmaAlpha         = 0.3
+	maxCooldown       = 30 * time.Second
+	baseCooldown      = 2 * time.Second
 )
 
 var (
@@ -62,6 +67,8 @@ type upstreamClient struct {
 	cooldownUntil time.Time
 	rootCAs       *x509.CertPool
 	httpClient    *http.Client
+	dot           *dotConn      // warm DoT connection (dot.go)
+	dotDial       chan struct{} // serializes DoT dials
 }
 
 func parseUpstream(raw string, index int, dial DialFunc) (*upstreamClient, error) {
@@ -79,16 +86,17 @@ func parseUpstream(raw string, index int, dial DialFunc) (*upstreamClient, error
 	}
 
 	if dial == nil {
-		d := &net.Dialer{Timeout: defaultUpstreamTimeout}
+		d := &net.Dialer{Timeout: dialTimeout}
 		dial = d.DialContext
 	}
 
 	scheme := strings.ToLower(u.Scheme)
 	client := &upstreamClient{
-		raw:    raw,
-		scheme: scheme,
-		index:  index,
-		dial:   dial,
+		raw:     raw,
+		scheme:  scheme,
+		index:   index,
+		dial:    dial,
+		dotDial: make(chan struct{}, 1),
 	}
 
 	switch scheme {
@@ -137,13 +145,28 @@ func (u *upstreamClient) setRootCAs(pool *x509.CertPool) {
 	if client != nil {
 		client.CloseIdleConnections()
 	}
+	u.dropDoT()
 }
 
 func (u *upstreamClient) closeIdleConnections() {
 	u.mu.Lock()
 	client := u.httpClient
+	u.httpClient = nil // next query builds a fresh transport; nothing reuses old sockets
 	u.failures = 0
 	u.cooldownUntil = time.Time{}
+	u.mu.Unlock()
+	if client != nil {
+		client.CloseIdleConnections()
+	}
+	u.dropDoT()
+}
+
+// dropTransport discards the DoH transport after a timed-out attempt: its HTTP/2
+// connection may be stuck on a dead phone link.
+func (u *upstreamClient) dropTransport() {
+	u.mu.Lock()
+	client := u.httpClient
+	u.httpClient = nil
 	u.mu.Unlock()
 	if client != nil {
 		client.CloseIdleConnections()
@@ -169,9 +192,13 @@ func (u *upstreamClient) getHTTPClient() *http.Client {
 			RootCAs:    u.rootCAs,
 			MinVersion: tls.VersionTLS12,
 		},
-		ForceAttemptHTTP2: true,
-		MaxIdleConns:      16,
-		IdleConnTimeout:   60 * time.Second,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        16,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: dialTimeout,
+		// Health-check reused HTTP/2 connections so one silently dead after a phone
+		// drop is detected and closed instead of swallowing queries.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 3 * time.Second, WriteByteTimeout: 3 * time.Second},
 	}
 	u.httpClient = &http.Client{
 		Transport: transport,
@@ -260,31 +287,6 @@ func (u *upstreamClient) exchangeTCP(ctx context.Context, req *mdns.Msg) (*mdns.
 		return nil, fmt.Errorf("dns: dial tcp %s: %w", u.addr, err)
 	}
 	return exchangeStream(ctx, conn, req, u.addr)
-}
-
-func (u *upstreamClient) exchangeDoT(ctx context.Context, req *mdns.Msg) (*mdns.Msg, error) {
-	rawConn, err := u.dial(ctx, "tcp", u.addr)
-	if err != nil {
-		return nil, fmt.Errorf("dns: dial dot %s: %w", u.addr, err)
-	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = rawConn.SetDeadline(dl)
-	}
-	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
-
-	tlsCfg := &tls.Config{
-		ServerName: u.serverName,
-		RootCAs:    u.getRootCAs(),
-		MinVersion: tls.VersionTLS13,
-	}
-	tlsConn := tls.Client(rawConn, tlsCfg)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		stop()
-		_ = rawConn.Close()
-		return nil, fmt.Errorf("dns: dot handshake %s: %w", u.addr, err)
-	}
-	stop()
-	return exchangeStream(ctx, tlsConn, req, u.addr)
 }
 
 func exchangeStream(ctx context.Context, conn net.Conn, req *mdns.Msg, addr string) (*mdns.Msg, error) {
@@ -428,6 +430,12 @@ func (u *upstreamClient) snapshot() upstreamSnapshot {
 
 type upstreamPool struct {
 	upstreams []*upstreamClient
+
+	// hedge enables hedged requests (see hedge.go); hedges counts in-flight hedge
+	// attempts across all queries, calls drives periodic exploration of the runner-up.
+	hedge  bool
+	hedges atomic.Int32
+	calls  atomic.Uint64
 }
 
 func newUpstreamPool(rawUpstreams []string, mode string, dial DialFunc) (*upstreamPool, error) {
@@ -514,70 +522,21 @@ func (p *upstreamPool) ordered(now time.Time) []*upstreamClient {
 	return out
 }
 
-func (p *upstreamPool) exchange(ctx context.Context, req *mdns.Msg) (*mdns.Msg, string, time.Duration, error) {
-	if len(p.upstreams) == 0 {
-		return nil, "", 0, ErrNoUpstreams
-	}
-
-	candidates := p.ordered(time.Now())
-	var (
-		lastErr  error
-		lastResp *mdns.Msg
-		lastUp   string
-		lastRTT  time.Duration
-	)
-	for i, u := range candidates {
-		if err := ctx.Err(); err != nil {
-			if lastErr == nil {
-				lastErr = err
-			}
-			break
-		}
-		attemptCtx, cancel := withAttemptBudget(ctx, len(candidates)-i)
-		resp, rtt, err := u.exchange(attemptCtx, req)
-		cancel()
-		now := time.Now()
-		if err != nil {
-			u.recordFailure(now)
-			lastErr = err
-			continue
-		}
-		if resp.Rcode == mdns.RcodeServerFailure || resp.Rcode == mdns.RcodeRefused {
-			u.recordFailure(now)
-			lastResp = resp
-			lastUp = u.raw
-			lastRTT = rtt
-			continue
-		}
-		u.recordSuccess(rtt, now)
-		return resp, u.raw, rtt, nil
-	}
-	if lastResp != nil {
-		return lastResp, lastUp, lastRTT, nil
-	}
-	if lastErr != nil {
-		return nil, "", 0, lastErr
-	}
-	return nil, "", 0, ErrNoUpstreams
-}
-
 func withAttemptBudget(ctx context.Context, remaining int) (context.Context, context.CancelFunc) {
-	if remaining <= 1 {
-		if _, ok := ctx.Deadline(); ok {
-			return ctx, func() {}
-		}
-		return context.WithTimeout(ctx, defaultUpstreamTimeout)
-	}
+	budget := maxAttemptTimeout
 	if dl, ok := ctx.Deadline(); ok {
 		remTime := time.Until(dl)
 		if remTime <= 0 {
 			return context.WithDeadline(ctx, dl)
 		}
-		budget := remTime / time.Duration(remaining)
-		if budget < time.Millisecond {
-			budget = remTime
+		share := remTime
+		if remaining > 1 {
+			share = remTime / time.Duration(remaining)
+			if share < time.Millisecond {
+				share = remTime
+			}
 		}
-		return context.WithTimeout(ctx, budget)
+		budget = min(budget, share)
 	}
-	return context.WithTimeout(ctx, defaultUpstreamTimeout/time.Duration(remaining))
+	return context.WithTimeout(ctx, budget)
 }

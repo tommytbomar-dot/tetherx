@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,13 +27,21 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/tetherx/tetherx/internal/budget"
 	"github.com/tetherx/tetherx/internal/config"
 	"github.com/tetherx/tetherx/internal/dns"
+	"github.com/tetherx/tetherx/internal/failover"
+	"github.com/tetherx/tetherx/internal/health"
+	"github.com/tetherx/tetherx/internal/latencytest"
 	"github.com/tetherx/tetherx/internal/license"
 	"github.com/tetherx/tetherx/internal/netstack"
+	"github.com/tetherx/tetherx/internal/power"
+	"github.com/tetherx/tetherx/internal/qos"
 	"github.com/tetherx/tetherx/internal/session"
+	"github.com/tetherx/tetherx/internal/signal"
 	"github.com/tetherx/tetherx/internal/transport"
 	"github.com/tetherx/tetherx/internal/transport/adb"
+	"github.com/tetherx/tetherx/internal/version"
 )
 
 //go:embed ui/index.html
@@ -42,6 +51,12 @@ const (
 	defaultWebUIAddr    = "127.0.0.1:17420"
 	defaultPushInterval = 1 * time.Second
 	maxJSONBodyBytes    = 1 << 20
+	// phoneRateStaleAfter drops a phone's rate sample when nobody asked for status for
+	// this long, so a one-off request never reports an average over minutes of idle.
+	phoneRateStaleAfter = 5 * time.Second
+	// socketGroupWarningID is the health warning raised when Options.SocketGroup
+	// cannot be applied to the control socket.
+	socketGroupWarningID = "control.socket_group"
 )
 
 type ctxKey string
@@ -91,6 +106,9 @@ type WirelessPairRequest struct {
 	Code string `json:"code,omitempty"`
 	Host string `json:"host,omitempty"`
 	Port int    `json:"port,omitempty"`
+	// InsecureLegacy allows code pairing with phone apps that lack pairing v2 (the code
+	// is then sent to an unauthenticated host). QR/URI pairing never needs it.
+	InsecureLegacy bool `json:"insecure_legacy,omitempty"`
 }
 
 // WirelessPeerSummary describes a paired wireless Android device.
@@ -136,6 +154,12 @@ type ProxyInfo struct {
 	SocketPath string `json:"socket_path,omitempty"`
 }
 
+// PhoneRate is one phone's recent throughput in megabits per second.
+type PhoneRate struct {
+	RxMbps float64 `json:"rx_mbps"`
+	TxMbps float64 `json:"tx_mbps"`
+}
+
 // LogEntry captures a daemon event log entry.
 type LogEntry struct {
 	Timestamp time.Time `json:"timestamp"`
@@ -173,17 +197,64 @@ type TelemetryFrame struct {
 	Sessions     []session.Snapshot  `json:"sessions"`
 	Devices      []DeviceSummary     `json:"devices"`
 	Flows        []netstack.FlowInfo `json:"flows"`
+	// FlowsTotal is how many flows are active; Flows holds at most the busiest
+	// maxStatusFlows of them (the full list is at /api/flows).
+	FlowsTotal int `json:"flows_total"`
 	DNSLogs      []dns.QueryStat     `json:"dns_logs"`
+	DNSStats     *dns.Stats          `json:"dns_stats,omitempty"`
 	Events       []LogEntry          `json:"events,omitempty"`
 	License      license.Status      `json:"license"`
 	Config       config.Config       `json:"config"`
+	// Bonding is true when new connections are spread across all connected phones;
+	// BondLoad counts the open connections each phone carries (by serial).
+	Bonding   bool               `json:"bonding"`
+	BondLoad  map[string]int     `json:"bond_load,omitempty"`
+	BondShare map[string]float64 `json:"bond_share,omitempty"`
+	// BondHealth is each connected phone's link health (0..1; 0 = silent or sidelined)
+	// and its drops in the last 10 minutes, by serial. Filled with bonding on or off:
+	// the primary phone follows it too.
+	BondHealth map[string]session.PhoneHealth `json:"bond_health,omitempty"`
+	// PhoneRates is each phone's recent throughput, by serial. A phone is left out
+	// until two status samples less than 5 s apart exist (the Web UI keeps them fresh).
+	PhoneRates map[string]PhoneRate `json:"phone_rates,omitempty"`
+	// Warnings lists active user-facing health warnings (crit > warn > info); never null.
+	Warnings []health.Warning `json:"warnings"`
+	// Version is the daemon's build version (see internal/version).
+	Version string `json:"version,omitempty"`
+	// Power is the laptop battery / keep-awake state (nil when not wired).
+	Power *power.Status `json:"power,omitempty"`
+	// Resume is session-resume telemetry: parked sessions/streams and counters.
+	Resume *session.ResumeStatus `json:"resume,omitempty"`
+	// Failover is the backup-uplink state (nil when not wired).
+	Failover *failover.Status `json:"failover,omitempty"`
+	// BondMode is "off", "auto" or "spread"; BondWhy says, per phone (by serial),
+	// why it does or does not get new connections (e.g. "spill: primary saturated 92%").
+	BondMode     string            `json:"bond_mode,omitempty"`
+	BondWhy      map[string]string `json:"bond_why,omitempty"`
+	BondSpilling bool              `json:"bond_spilling,omitempty"`
+	BondSticky   map[string]int    `json:"bond_sticky_sites,omitempty"`
+	// Budget is the data-budget summary (nil when not wired; see /api/budget).
+	Budget *budget.Summary `json:"budget,omitempty"`
+	// QoS is Smooth mode (adaptive anti-bufferbloat shaping); nil when not wired.
+	QoS *qos.Status `json:"qos,omitempty"`
+
+	// Signal is the signal coach's view of each reporting phone (by serial): radio
+	// quality 0-100, trend, battery heat and placement advice.
+	Signal map[string]signal.PhoneStatus `json:"signal,omitempty"`
+
+	// LatencyTest is the lag-under-load test: progress while running, last result.
+	LatencyTest *latencytest.Status `json:"latency_test,omitempty"`
 }
 
 // Options configures a TetherX control Server.
 type Options struct {
-	WebUIAddr    string
-	SocketPath   string
-	SocketMode   os.FileMode
+	WebUIAddr  string
+	SocketPath string
+	SocketMode os.FileMode
+	// SocketGroup, when set (group name or numeric gid), is applied to the control
+	// socket after it is created so members of that group can use the CLI. A failure
+	// is reported as a health warning and the socket keeps its default group.
+	SocketGroup  string
 	ConfigPath   string
 	Config       config.Config
 	Manager      *session.Manager
@@ -192,24 +263,39 @@ type Options struct {
 	ADB          *adb.Client
 	PushInterval time.Duration
 
-	GetConfig    func() config.Config
-	SaveConfig   func(config.Config) error
-	Up           func(ctx context.Context, req UpRequest) error
-	Down         func(ctx context.Context, serial string) error
-	ListDevices  func(ctx context.Context) ([]DeviceSummary, error)
-	Doctor       func(ctx context.Context, recover bool) (DoctorReport, error)
-	Logs              func(limit int) []LogEntry
-	TUNStatus         func() TUNInfo
-	SystemProxyStatus func() SystemProxyInfo
-	SelfTest          func(ctx context.Context) (SelfTestResult, error)
-	SetupTUN          func(ctx context.Context) (SetupTUNResult, error)
-	OnModeChange      func(serial, mode string) error
+	GetConfig          func() config.Config
+	SaveConfig         func(config.Config) error
+	Up                 func(ctx context.Context, req UpRequest) error
+	Down               func(ctx context.Context, serial string) error
+	ListDevices        func(ctx context.Context) ([]DeviceSummary, error)
+	Doctor             func(ctx context.Context, recover bool) (DoctorReport, error)
+	Logs               func(limit int) []LogEntry
+	TUNStatus          func() TUNInfo
+	SystemProxyStatus  func() SystemProxyInfo
+	SelfTest           func(ctx context.Context) (SelfTestResult, error)
+	SetupTUN           func(ctx context.Context) (SetupTUNResult, error)
+	OnModeChange       func(serial, mode string) error
 	PairWireless       func(ctx context.Context, req WirelessPairRequest) (WirelessPeerSummary, error)
 	ListWirelessPeers  func() []WirelessPeerSummary
 	RemoveWirelessPeer func(deviceID string) error
 	LicenseStatus      func() license.Status
 	ActivateLicense    func(key string) (license.Status, error)
 	DeactivateLicense  func() error
+	PowerStatus        func() power.Status
+	// Budget is the data-budget tracker behind /api/budget (nil = not wired).
+	Budget *budget.Tracker
+	// ResumeStatus reports session-resume telemetry ("resume" in /api/status).
+	ResumeStatus func() session.ResumeStatus
+	// QoSStatus reports Smooth mode; SetQoSMode applies a new mode at once (the
+	// mode is also saved in [qos] mode through SaveConfig).
+	QoSStatus  func() qos.Status
+	SetQoSMode func(ctx context.Context, mode string) error
+	// FailoverStatus / FailoverPlan back the "failover" status object and
+	// /api/failover (nil when not wired).
+	FailoverStatus func() failover.Status
+	FailoverPlan   func(ctx context.Context) []failover.PlanStep
+	// LatencyTest runs /api/latency-test (nil = not wired).
+	LatencyTest *latencytest.Runner
 }
 
 // Server exposes the TetherX HTTP/WebSocket Web UI and Unix domain socket RPC/HTTP API.
@@ -238,6 +324,7 @@ type Server struct {
 	lastTx     uint64
 	lastRxMbps float64
 	lastTxMbps float64
+	phoneLast  map[string]phoneSample
 
 	wsMu          sync.Mutex
 	wsClients     map[*wsClient]struct{}
@@ -305,7 +392,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux := s.buildMux()
 	if s.httpLn != nil {
 		s.httpSrv = &http.Server{
-			Handler:           mux,
+			Handler:           s.hostGuard(mux), // DNS-rebinding defense (hostguard.go)
 			ReadHeaderTimeout: 5 * time.Second,
 		}
 		s.wg.Add(1)
@@ -410,8 +497,42 @@ func (s *Server) bindUnixSocket() error {
 		_ = ln.Close()
 		return fmt.Errorf("control: chmod unix %q: %w", sock, err)
 	}
+	s.applySocketGroup(sock)
 	s.unixLn = ln
 	return nil
+}
+
+// applySocketGroup hands the control socket to Options.SocketGroup. It never fails
+// the daemon: a bad group name or missing privilege becomes a health warning.
+func (s *Server) applySocketGroup(sock string) {
+	name := strings.TrimSpace(s.opts.SocketGroup)
+	if name == "" {
+		health.Clear(socketGroupWarningID)
+		return
+	}
+	gid, err := lookupGroupID(name)
+	if err == nil {
+		err = os.Chown(sock, -1, gid)
+	}
+	if err != nil {
+		health.Set(socketGroupWarningID, health.Warn,
+			fmt.Sprintf("Control socket group %q not applied", name),
+			fmt.Sprintf("%s keeps its default group, so members of %q cannot use the tetherx CLI over it: %v", sock, name, err),
+			fmt.Sprintf("sudo groupadd -f %s   # and make sure the daemon user belongs to it", name))
+		return
+	}
+	health.Clear(socketGroupWarningID)
+}
+
+func lookupGroupID(name string) (int, error) {
+	if gid, err := strconv.Atoi(name); err == nil {
+		return gid, nil
+	}
+	g, err := user.LookupGroup(name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(g.Gid)
 }
 
 func (s *Server) acceptUnixLoop() {
@@ -460,6 +581,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/devices", s.handleDevices)
 	mux.HandleFunc("/api/primary", s.handlePrimary)
+	mux.HandleFunc("/api/bonding", s.handleBonding)
+	mux.HandleFunc("/api/qos", s.handleQoS)
 	mux.HandleFunc("/api/mode", s.handleMode)
 	mux.HandleFunc("/api/up", s.handleUp)
 	mux.HandleFunc("/api/down", s.handleDown)
@@ -474,6 +597,10 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/wireless/pair", s.handleWirelessPair)
 	mux.HandleFunc("/api/wireless/peers", s.handleWirelessPeers)
 	mux.HandleFunc("/api/license", s.handleLicense)
+	mux.HandleFunc("/api/budget", s.handleBudget)
+	mux.HandleFunc("/api/budget/reset", s.handleBudgetReset)
+	mux.HandleFunc("/api/failover", s.handleFailover)
+	mux.HandleFunc("/api/latency-test", s.handleLatencyTest)
 	mux.HandleFunc("/ws", s.handleWS)
 	return mux
 }
@@ -527,6 +654,54 @@ func (s *Server) handlePrimary(w http.ResponseWriter, r *http.Request) {
 	if err := s.setPrimary(req.Serial); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	writeJSON(w, http.StatusOK, s.buildTelemetry(r.Context()))
+}
+
+// handleBonding turns phone bonding on or off ({"enabled": bool}) and saves it to the config.
+func (s *Server) handleBonding(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !allowLocalMutationOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Enabled *bool  `json:"enabled"`
+		Mode    string `json:"mode"`
+	}
+	if err := decodeJSONBody(r.Body, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.currentConfig()
+	switch {
+	case req.Mode != "":
+		mode, err := session.ParseBondMode(req.Mode)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cfg.Network.Bonding = mode != session.BondOff
+		cfg.Network.BondingMode = string(mode)
+	case req.Enabled != nil:
+		// Legacy on/off: keeps the chosen mode; turning on from "off" means auto.
+		cfg.Network.Bonding = *req.Enabled
+		if *req.Enabled && cfg.Network.EffectiveBondingMode() == "off" {
+			cfg.Network.BondingMode = string(session.BondAuto)
+		}
+	default:
+		writeJSONError(w, http.StatusBadRequest, `missing "enabled" or "mode"`)
+		return
+	}
+	if err := s.updateConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.opts.Manager != nil {
+		s.opts.Manager.SetBondMode(session.BondMode(cfg.Network.EffectiveBondingMode()))
 	}
 	writeJSON(w, http.StatusOK, s.buildTelemetry(r.Context()))
 }
@@ -1151,6 +1326,11 @@ func (s *Server) updateConfig(cfg config.Config) error {
 	if cfg.Network.IPv6Mode == "" {
 		cfg.Network.IPv6Mode = "auto"
 	}
+	qosMode, err := qos.ParseMode(cfg.QoS.Mode)
+	if err != nil {
+		return err
+	}
+	cfg.QoS.Mode = qosMode
 	switch cfg.Network.IPv6Mode {
 	case "auto", "v4-only", "off":
 	default:
@@ -1158,6 +1338,14 @@ func (s *Server) updateConfig(cfg config.Config) error {
 	}
 	if cfg.Network.MTU == 0 {
 		cfg.Network.MTU = 1500
+	}
+	if cfg.Network.BondingMode != "" {
+		if _, err := session.ParseBondMode(cfg.Network.BondingMode); err != nil {
+			return fmt.Errorf("invalid network.bonding_mode: %w", err)
+		}
+	}
+	if err := cfg.Failover.Validate(); err != nil {
+		return err
 	}
 	if cfg.Network.MTU < 1280 || cfg.Network.MTU > 4096 {
 		return fmt.Errorf("invalid network.mtu %d (expected 1280..4096)", cfg.Network.MTU)
@@ -1243,14 +1431,39 @@ func (s *Server) buildTelemetry(ctx context.Context) TelemetryFrame {
 	}
 
 	rxMbps, txMbps := s.sampleThroughput(now, totalRx, totalTx)
+	phoneRates := s.samplePhoneRates(now, snaps)
+
+	var (
+		bonding    bool
+		bondLoad   map[string]int
+		bondShare  map[string]float64
+		bondHealth map[string]session.PhoneHealth
+		bondStatus session.BondStatus
+	)
+	if s.opts.Manager != nil {
+		bonding = s.opts.Manager.Bonding()
+		bondLoad = s.opts.Manager.BondLoad()
+		bondShare = s.opts.Manager.BondShares()
+		bondHealth = s.opts.Manager.BondHealth()
+		bondStatus = s.opts.Manager.BondStatus()
+	}
+	var sigStatus map[string]signal.PhoneStatus
+	if s.opts.Manager != nil {
+		sigStatus = s.opts.Manager.SignalStatus() // before health.List: sets signal warnings
+	}
 
 	var flows []netstack.FlowInfo
 	if s.opts.Stack != nil {
 		flows = s.opts.Stack.ActiveFlows()
 	}
+	flowsTotal := len(flows)
+	flows = topFlows(flows, maxStatusFlows)
 	var dnsLogs []dns.QueryStat
+	var dnsStats *dns.Stats
 	if s.opts.DNS != nil {
 		dnsLogs = s.opts.DNS.RecentQueries(100)
+		st := s.opts.DNS.Stats()
+		dnsStats = &st
 	}
 	var events []LogEntry
 	if s.opts.Logs != nil {
@@ -1291,14 +1504,147 @@ func (s *Server) buildTelemetry(ctx context.Context) TelemetryFrame {
 			WebUIAddr:  s.HTTPAddr(),
 			SocketPath: s.opts.SocketPath,
 		},
-		Sessions: snaps,
-		Devices:  s.collectDevices(ctx),
-		Flows:    flows,
-		DNSLogs:  dnsLogs,
-		Events:   events,
-		License:  licStatus,
-		Config:   cfg,
+		Sessions:   snaps,
+		Devices:    s.collectDevices(ctx),
+		Flows:      flows,
+		FlowsTotal: flowsTotal,
+		DNSLogs:    dnsLogs,
+		DNSStats:   dnsStats,
+		Events:     events,
+		License:    licStatus,
+		Config:     cfg,
+		Bonding:    bonding,
+		BondLoad:   bondLoad,
+		BondShare:  bondShare,
+		BondHealth: bondHealth,
+		PhoneRates: phoneRates,
+		Warnings:   health.List(),
+		Version:    version.Version,
+		Power:      s.powerStatus(),
+		Resume:     s.resumeStatus(),
+		Failover:   s.failoverStatus(),
+
+		BondMode:     string(bondStatus.Mode),
+		BondWhy:      bondStatus.Why,
+		BondSpilling: bondStatus.Spilling,
+		BondSticky:   bondStatus.Sticky,
+		Budget:       s.budgetSummary(),
+		QoS:          s.qosStatus(),
+
+		Signal: sigStatus,
+
+		LatencyTest: s.latencyStatus(),
 	}
+}
+
+func (s *Server) qosStatus() *qos.Status {
+	if s.opts.QoSStatus == nil {
+		return nil
+	}
+	st := s.opts.QoSStatus()
+	return &st
+}
+
+// handleQoS serves GET /api/qos (Smooth mode status) and POST /api/qos {"mode":"auto"|"off"}.
+func (s *Server) handleQoS(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		if !allowLocalMutationOrigin(r) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Mode string `json:"mode"`
+		}
+		if err := decodeJSONBody(r.Body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if strings.TrimSpace(req.Mode) == "" {
+			writeJSONError(w, http.StatusBadRequest, `missing "mode" (off or auto)`)
+			return
+		}
+		mode, err := qos.ParseMode(req.Mode)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cfg := s.currentConfig()
+		cfg.QoS.Mode = mode
+		if err := s.updateConfig(cfg); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if s.opts.SetQoSMode != nil {
+			if err := s.opts.SetQoSMode(r.Context(), mode); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		s.NotifyChange()
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	st := s.qosStatus()
+	if st == nil {
+		st = &qos.Status{Mode: s.currentConfig().QoS.Mode, State: qos.StateUnavailable}
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+type phoneSample struct {
+	at     time.Time
+	rx, tx uint64
+	rate   PhoneRate
+	valid  bool
+}
+
+// samplePhoneRates turns each session's byte counters into a recent per-phone rate,
+// using the same >= 200 ms window as the aggregate rate. A baseline older than
+// phoneRateStaleAfter is restarted instead of averaged, and phones without a fresh
+// rate are left out of the result.
+func (s *Server) samplePhoneRates(now time.Time, snaps []session.Snapshot) map[string]PhoneRate {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.phoneLast == nil {
+		s.phoneLast = make(map[string]phoneSample)
+	}
+	var out map[string]PhoneRate
+	seen := make(map[string]bool, len(snaps))
+	for _, st := range snaps {
+		seen[st.Serial] = true
+		prev, ok := s.phoneLast[st.Serial]
+		dt := now.Sub(prev.at)
+		if !ok || st.RxBytes < prev.rx || st.TxBytes < prev.tx || dt > phoneRateStaleAfter {
+			s.phoneLast[st.Serial] = phoneSample{at: now, rx: st.RxBytes, tx: st.TxBytes}
+			continue
+		}
+		if dt >= 200*time.Millisecond {
+			secs := dt.Seconds()
+			prev = phoneSample{
+				at: now, rx: st.RxBytes, tx: st.TxBytes, valid: true,
+				rate: PhoneRate{
+					RxMbps: float64(st.RxBytes-prev.rx) * 8 / (secs * 1e6),
+					TxMbps: float64(st.TxBytes-prev.tx) * 8 / (secs * 1e6),
+				},
+			}
+			s.phoneLast[st.Serial] = prev
+		}
+		if prev.valid {
+			if out == nil {
+				out = make(map[string]PhoneRate, len(snaps))
+			}
+			out[st.Serial] = prev.rate
+		}
+	}
+	for serial := range s.phoneLast {
+		if !seen[serial] {
+			delete(s.phoneLast, serial)
+		}
+	}
+	return out
 }
 
 func (s *Server) sampleThroughput(now time.Time, totalRx, totalTx uint64) (float64, float64) {

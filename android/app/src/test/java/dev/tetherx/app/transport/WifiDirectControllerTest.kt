@@ -33,3 +33,50 @@ class WifiDirectControllerTest {
         )
     }
 }
+
+class WirelessEndpointSelectionTest {
+    private val withGroup = listOf(
+        "rmnet_data0" to "10.80.1.2",
+        "p2p-wlan0-0" to "192.168.49.1",
+        "wlan0" to "10.42.0.123",
+    )
+
+    @Test
+    fun stationIpWinsOverWifiDirectGroup() {
+        val picked = WifiDirectController.selectBestWirelessEndpoint(withGroup, stationIp = "10.42.0.123")
+        assertEquals("10.42.0.123", picked.ip)
+        assertEquals("wifi", picked.kind)
+    }
+
+    @Test
+    fun stationIpWinsEvenBeforeInterfaceListShowsIt() {
+        val picked = WifiDirectController.selectBestWirelessEndpoint(
+            listOf("p2p-wlan0-0" to "192.168.49.1"),
+            stationIp = " 10.42.0.123 ",
+        )
+        assertEquals("10.42.0.123", picked.ip)
+        assertEquals("wifi", picked.kind)
+    }
+
+    @Test
+    fun withoutStationIpOldOrderIsKept() {
+        val picked = WifiDirectController.selectBestWirelessEndpoint(withGroup)
+        assertEquals("192.168.49.1", picked.ip)
+        assertEquals("wifi_direct", picked.kind)
+
+        val hotspot = WifiDirectController.selectBestWirelessEndpoint(
+            listOf("p2p-wlan0-0" to "192.168.49.1", "swlan0" to "10.17.84.1"),
+        )
+        assertEquals("hotspot", hotspot.kind)
+    }
+
+    @Test
+    fun unusableStationIpIsIgnored() {
+        for (bad in listOf("", "garbage", "127.0.0.1", "169.254.3.4", "192.0.0.4", "0.0.0.0", "224.0.0.1", "10.0.0")) {
+            val picked = WifiDirectController.selectBestWirelessEndpoint(withGroup, stationIp = bad)
+            assertEquals(bad, "192.168.49.1", picked.ip)
+        }
+        assertTrue(WifiDirectController.isUsableStationIpv4("10.42.0.1"))
+        assertTrue(WifiDirectController.isUsableStationIpv4("192.168.1.20"))
+    }
+}

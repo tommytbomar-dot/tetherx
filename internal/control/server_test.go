@@ -354,6 +354,59 @@ func TestControlAPIStatusAndWebSocketTelemetry(t *testing.T) {
 		t.Fatalf("config not persisted: mtu=%d err=%v", persisted.Network.MTU, err)
 	}
 
+	// 8b. POST /api/bonding turns bonding on, saves it, and reports it in telemetry.
+	bondResp, err := http.Post(baseURL+"/api/bonding", "application/json", strings.NewReader(`{"enabled":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bondFrame TelemetryFrame
+	_ = json.NewDecoder(bondResp.Body).Decode(&bondFrame)
+	bondResp.Body.Close()
+	if bondResp.StatusCode != http.StatusOK || !bondFrame.Bonding || !mgr.Bonding() || bondFrame.BondMode != "auto" {
+		t.Fatalf("POST /api/bonding on: status=%d frame.bonding=%v mgr=%v", bondResp.StatusCode, bondFrame.Bonding, mgr.Bonding())
+	}
+	// Per-phone health and recent drops ride along in telemetry (bond_health).
+	for _, serial := range []string{"dev-1", "dev-2"} {
+		if h, ok := bondFrame.BondHealth[serial]; !ok || h.Health != 1 || h.Drops != 0 {
+			t.Fatalf("bond_health[%s] = %+v (present=%v), want health 1, 0 drops", serial, h, ok)
+		}
+	}
+	if persisted, err = config.Load(cfgPath); err != nil || !persisted.Network.Bonding || persisted.Network.MTU != 1420 {
+		t.Fatalf("bonding not persisted (or clobbered config): bonding=%v mtu=%d err=%v", persisted.Network.Bonding, persisted.Network.MTU, err)
+	}
+	// {"mode": ...} picks the policy; telemetry reports it.
+	modeResp, err = http.Post(baseURL+"/api/bonding", "application/json", strings.NewReader(`{"mode":"spread"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bondModeFrame TelemetryFrame
+	_ = json.NewDecoder(modeResp.Body).Decode(&bondModeFrame)
+	modeResp.Body.Close()
+	if modeResp.StatusCode != http.StatusOK || bondModeFrame.BondMode != "spread" || mgr.BondMode() != session.BondSpread {
+		t.Fatalf("POST /api/bonding mode=spread: status=%d bond_mode=%q", modeResp.StatusCode, bondModeFrame.BondMode)
+	}
+	if badResp, err := http.Post(baseURL+"/api/bonding", "application/json", strings.NewReader(`{"mode":"fast"}`)); err != nil || badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad mode accepted: %v %v", badResp, err)
+	} else {
+		badResp.Body.Close()
+	}
+	missingResp, err := http.Post(baseURL+"/api/bonding", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingResp.Body.Close()
+	if missingResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for /api/bonding without enabled, got %d", missingResp.StatusCode)
+	}
+	offResp, err := http.Post(baseURL+"/api/bonding", "application/json", strings.NewReader(`{"enabled":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offResp.Body.Close()
+	if mgr.Bonding() {
+		t.Fatal("bonding still on after POST /api/bonding off")
+	}
+
 	// 9. CSRF Origin guard rejects foreign web origins on POST and TCP /api/tunnel.
 	csrfReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/primary", strings.NewReader(`{"serial":"dev-1"}`))
 	csrfReq.Header.Set("Origin", "https://evil.example")

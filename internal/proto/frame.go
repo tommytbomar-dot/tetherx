@@ -510,6 +510,39 @@ type StatsPayload struct {
 	NetworkType  string `json:"network_type,omitempty"`
 	RxBytes      uint64 `json:"rx_bytes"`
 	TxBytes      uint64 `json:"tx_bytes"`
+
+	// Optional radio/battery telemetry (signal coach). Old peers omit these and old
+	// daemons ignore them.
+	Cell          *CellStats `json:"cell,omitempty"`
+	BatteryTempC  *float64   `json:"battery_temp_c,omitempty"`
+	Charging      *bool      `json:"charging,omitempty"`
+	ThermalStatus *int       `json:"thermal_status,omitempty"` // PowerManager.THERMAL_STATUS_* 0..6
+}
+
+// CellStats is the phone's serving-cell radio quality as Android reports it
+// (SignalStrength / CellInfo). Every field is optional: a phone without the
+// location permission sends signal levels but no cell identity (PCI, band, ARFCN).
+type CellStats struct {
+	RAT     string `json:"rat,omitempty"`      // "lte", "nr", "wcdma", "gsm"
+	NRState string `json:"nr_state,omitempty"` // "sa", "nsa", "nsa_restricted", "none"
+	Carrier string `json:"carrier,omitempty"`
+	Level   *int   `json:"level,omitempty"` // Android 0..4 bars
+	// LTE (or the LTE anchor under 5G NSA).
+	RSRP *int `json:"rsrp,omitempty"` // dBm
+	RSRQ *int `json:"rsrq,omitempty"` // dB
+	SINR *int `json:"sinr,omitempty"` // dB (RSSNR)
+	RSSI *int `json:"rssi,omitempty"` // dBm
+	// 5G NR (SS-*).
+	NRRSRP *int `json:"nr_rsrp,omitempty"` // dBm
+	NRRSRQ *int `json:"nr_rsrq,omitempty"` // dB
+	NRSINR *int `json:"nr_sinr,omitempty"` // dB
+	// Serving cell identity (needs ACCESS_FINE_LOCATION on the phone).
+	Band   string `json:"band,omitempty"` // e.g. "n41", "b66"
+	ARFCN  int    `json:"arfcn,omitempty"`
+	PCI    *int   `json:"pci,omitempty"`
+	CellID int64  `json:"cell_id,omitempty"`
+	// Note explains missing data, e.g. "no_location_permission".
+	Note string `json:"note,omitempty"`
 }
 
 // EncodeStats builds a TypeStats frame with JSON payload.

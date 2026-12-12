@@ -10,6 +10,12 @@ Group=tetherx
 SupplementaryGroups=plugdev
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
+# The daemon creates /run/tetherx/tetherx.sock as tetherx:tetherx mode 0660, so
+# desktop users in group "tetherx" can use the tetherx CLI over it:
+#   sudo usermod -aG tetherx "$USER"    # then log out and back in
+# For a separate access group set [control] socket_group = "NAME" in
+# /etc/tetherx/config.toml and add SupplementaryGroups=NAME here (the daemon
+# must belong to the group to hand the socket to it).
 RuntimeDirectory=tetherx
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

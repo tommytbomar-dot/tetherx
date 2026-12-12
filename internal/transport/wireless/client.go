@@ -23,8 +23,12 @@ import (
 )
 
 const (
-	defaultDialTimeout  = 5 * time.Second
-	defaultProbeTimeout = 800 * time.Millisecond
+	defaultDialTimeout = 5 * time.Second
+	// peerProbeTimeout bounds one reachability check of a paired phone: TCP connect plus
+	// a TLS handshake that proves it is that phone (by SPKI pin), not another one.
+	peerProbeTimeout = 1500 * time.Millisecond
+	// pairAttemptTimeout bounds one code-pairing try against one candidate host.
+	pairAttemptTimeout = 4 * time.Second
 )
 
 type wireAuthRequest struct {
@@ -32,6 +36,11 @@ type wireAuthRequest struct {
 	Token        string `json:"token,omitempty"`
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
+	// Pairing v2 (see pairv2.go).
+	Nonce  string `json:"nonce,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Reveal string `json:"reveal,omitempty"`
+	Proof  string `json:"proof,omitempty"`
 }
 
 type wireAuthResponse struct {
@@ -39,6 +48,8 @@ type wireAuthResponse struct {
 	Error      string `json:"error,omitempty"`
 	DeviceID   string `json:"device_id,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
+	Nonce      string `json:"nonce,omitempty"`
+	Proof      string `json:"proof,omitempty"`
 }
 
 // SPKIFingerprint computes the canonical base64url(SHA-256(SPKI)) pin for cert.
@@ -113,10 +124,16 @@ func Pair(ctx context.Context, info PairingInfo, store *Store) (Peer, error) {
 	return peer, nil
 }
 
-// PairWithCode pairs with a TetherX Android phone using only a 6-digit pairing code.
-// When host is empty, local hotspot gateways and Wi-Fi neighbors are probed automatically,
-// and the phone's TLS 1.3 SPKI fingerprint is pinned upon valid code authentication.
+// PairWithCode pairs with a TetherX Android phone using only its 6-digit pairing code,
+// over pairing v2 (pairv2.go): the code itself is never sent, and nothing secret goes to a
+// host until it proves it knows the code. Phone apps without v2 are refused; see
+// PairWithCodeOpts. When host is empty, local hotspot gateways and Wi-Fi neighbors are probed.
 func PairWithCode(ctx context.Context, host string, port int, code string, store *Store) (Peer, error) {
+	return PairWithCodeOpts(ctx, host, port, code, store, CodePairOptions{})
+}
+
+// PairWithCodeOpts is PairWithCode with options (legacy fallback for old phone apps).
+func PairWithCodeOpts(ctx context.Context, host string, port int, code string, store *Store, opts CodePairOptions) (Peer, error) {
 	normalizedCode := normalizePairCode(code)
 	if normalizedCode == "" {
 		return Peer{}, errors.New("wireless: 6-digit pairing code is required")
@@ -125,38 +142,99 @@ func PairWithCode(ctx context.Context, host string, port int, code string, store
 		port = DefaultPort
 	}
 
-	targetHost := strings.TrimSpace(host)
-	if targetHost == "" {
-		resolved, ok := probeFirstHost(ctx, DiscoverCandidateHosts(""), port)
-		if !ok {
+	// With no host given, every phone answering on port is a candidate: two TetherX
+	// phones on one hotspot both listen there, and only the one showing this code can
+	// prove it, so a failed proof moves on to the next. Hosts of already-paired phones go
+	// last (fewer wasted attempts; v2 never sends the code, so order is not a secrecy issue).
+	targets := []string{strings.TrimSpace(host)}
+	if targets[0] == "" {
+		targets = probeReachableHosts(ctx, discoverHosts(""), port)
+		if len(targets) == 0 {
 			return Peer{}, errors.New("could not find TetherX phone on hotspot/Wi-Fi — connect PC to your phone's hotspot and make sure Wireless Mode is ON in the TetherX app")
 		}
-		targetHost = resolved
+		if store != nil {
+			known := make(map[string]bool)
+			for _, p := range store.List() {
+				known[strings.TrimSpace(p.Host)] = true
+			}
+			var fresh, paired []string
+			for _, t := range targets {
+				if known[t] {
+					paired = append(paired, t)
+				} else {
+					fresh = append(fresh, t)
+				}
+			}
+			targets = append(fresh, paired...)
+		}
 	}
 
-	clientID, err := randomHex(8)
-	if err != nil {
-		return Peer{}, err
+	var (
+		targetHost, fp, clientID, clientSecret string
+		resp                                   wireAuthResponse
+		lastErr                                error
+		legacyHosts                            []string
+	)
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		// A fresh secret per try, so a host that fails never learns the secret that the
+		// accepting phone will trust.
+		cid, err := randomHex(8)
+		if err != nil {
+			return Peer{}, err
+		}
+		secret, err := randomHex(32)
+		if err != nil {
+			return Peer{}, err
+		}
+		r, gotFP, err := pairCodeV2At(ctx, target, port, normalizedCode, cid, secret)
+		if errors.Is(err, ErrLegacyPhone) {
+			legacyHosts = append(legacyHosts, target)
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		targetHost, fp, clientID, clientSecret, resp = target, gotFP, cid, secret, r
+		break
 	}
-	clientSecret, err := randomHex(32)
-	if err != nil {
-		return Peer{}, err
+	// Legacy fallback only when explicitly allowed, and only to hosts that answered as an
+	// old TetherX app: the code is sent in the clear to an unauthenticated host.
+	if targetHost == "" && opts.InsecureLegacy && ctx.Err() == nil {
+		for _, target := range legacyHosts {
+			if opts.Warn != nil {
+				opts.Warn(fmt.Sprintf("WARNING: %s runs an old TetherX app without secure pairing; sending the pairing code unauthenticated (--insecure-legacy). Anyone on this network could intercept it. Update the phone app or pair by QR.", target))
+			}
+			cid, err := randomHex(8)
+			if err != nil {
+				return Peer{}, err
+			}
+			secret, err := randomHex(32)
+			if err != nil {
+				return Peer{}, err
+			}
+			r, gotFP, err := pairCodeAt(ctx, target, port, normalizedCode, cid, secret)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			targetHost, fp, clientID, clientSecret, resp = target, gotFP, cid, secret, r
+			break
+		}
 	}
-
-	conn, br, fp, err := dialTOFUTLS(ctx, targetHost, port)
-	if err != nil {
-		return Peer{}, err
-	}
-	defer conn.Close()
-
-	resp, err := performWireAuth(ctx, conn, br, wireAuthRequest{
-		Op:           "pair",
-		Token:        normalizedCode,
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
-	})
-	if err != nil {
-		return Peer{}, err
+	if targetHost == "" {
+		if len(legacyHosts) > 0 && !opts.InsecureLegacy {
+			lastErr = fmt.Errorf("%s: %w", strings.Join(legacyHosts, ", "), ErrLegacyPhone)
+		}
+		if lastErr == nil {
+			lastErr = ctx.Err()
+		}
+		if len(targets) > 1 {
+			return Peer{}, fmt.Errorf("wireless: no phone accepted the pairing code (tried %s): %w", strings.Join(targets, ", "), lastErr)
+		}
+		return Peer{}, lastErr
 	}
 
 	deviceID := strings.TrimSpace(resp.DeviceID)
@@ -188,6 +266,28 @@ func PairWithCode(ctx context.Context, host string, port int, code string, store
 		}
 	}
 	return peer, nil
+}
+
+// pairCodeAt tries code pairing against one host, bounded by pairAttemptTimeout,
+// returning the phone's reply and its TLS SPKI pin.
+func pairCodeAt(ctx context.Context, host string, port int, code, clientID, clientSecret string) (wireAuthResponse, string, error) {
+	aCtx, cancel := context.WithTimeout(ctx, pairAttemptTimeout)
+	defer cancel()
+	conn, br, fp, err := dialTOFUTLS(aCtx, host, port)
+	if err != nil {
+		return wireAuthResponse{}, "", err
+	}
+	defer conn.Close()
+	resp, err := performWireAuth(aCtx, conn, br, wireAuthRequest{
+		Op:           "pair",
+		Token:        code,
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+	})
+	if err != nil {
+		return wireAuthResponse{}, "", fmt.Errorf("%s: %w", host, err)
+	}
+	return resp, fp, nil
 }
 
 // Dial connects to a paired peer over SPKI-pinned TLS 1.3, authenticates using
@@ -223,11 +323,11 @@ func Dial(ctx context.Context, peer Peer) (transport.Link, error) {
 	if br.Buffered() > 0 {
 		r = &drainReader{br: br, raw: conn}
 	}
-	return &tlsLink{
+	return trackLink(&tlsLink{
 		conn:   conn,
 		r:      r,
 		serial: peer.DeviceID,
-	}, nil
+	}), nil
 }
 
 type drainReader struct {
@@ -259,11 +359,20 @@ func ProbeAndResolveHost(ctx context.Context, peer Peer) (string, bool) {
 	if port <= 0 {
 		port = DefaultPort
 	}
+	// Match by SPKI pin, not just an open port: with two TetherX phones on one hotspot
+	// an open 17421 may be the other phone, and adopting its IP would point this peer
+	// at the wrong phone for good (every later check of the stored host would pass).
+	fp := strings.TrimSpace(peer.Fingerprint)
 	stored := strings.TrimSpace(peer.Host)
-	if stored != "" && isLocalNonTunIPv4(stored) && probeTCP(ctx, stored, port, defaultProbeTimeout) {
-		return stored, true
+	if stored != "" && isLocalNonTunIPv4(stored) {
+		pCtx, cancel := context.WithTimeout(ctx, peerProbeTimeout)
+		ok := probeHost(pCtx, stored, port, fp)
+		cancel()
+		if ok {
+			return stored, true
+		}
 	}
-	candidates := DiscoverCandidateHosts("")
+	candidates := discoverHosts("")
 	filtered := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		if c != stored {
@@ -273,7 +382,7 @@ func ProbeAndResolveHost(ctx context.Context, peer Peer) (string, bool) {
 	if len(filtered) == 0 {
 		return "", false
 	}
-	return probeFirstHost(ctx, filtered, port)
+	return probeFirstHost(ctx, filtered, port, fp)
 }
 
 func dialPinnedTLS(ctx context.Context, host string, port int, wantFP string) (*tls.Conn, *bufio.Reader, error) {
@@ -292,6 +401,7 @@ func dialPinnedTLS(ctx context.Context, host string, port int, wantFP string) (*
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetReadBuffer(1 << 20)
 		_ = tc.SetWriteBuffer(1 << 20)
+		transport.LimitUnsent(tc, 128<<10) // keep the session's fair scheduler in charge
 	}
 
 	tlsConn := tls.Client(raw, &tls.Config{
@@ -335,6 +445,7 @@ func dialTOFUTLS(ctx context.Context, host string, port int) (*tls.Conn, *bufio.
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetReadBuffer(1 << 20)
 		_ = tc.SetWriteBuffer(1 << 20)
+		transport.LimitUnsent(tc, 128<<10) // keep the session's fair scheduler in charge
 	}
 
 	var fp string
@@ -365,6 +476,18 @@ func dialTOFUTLS(ctx context.Context, host string, port int) (*tls.Conn, *bufio.
 }
 
 func performWireAuth(ctx context.Context, conn net.Conn, br *bufio.Reader, req wireAuthRequest) (wireAuthResponse, error) {
+	resp, err := sendWireAuth(ctx, conn, br, req)
+	if err != nil {
+		return wireAuthResponse{}, err
+	}
+	if !strings.EqualFold(resp.Status, "ok") {
+		return wireAuthResponse{}, fmt.Errorf("wireless: %s failed: %s", req.Op, replyErr(resp))
+	}
+	return resp, nil
+}
+
+// sendWireAuth sends req and returns the decoded reply whatever its status.
+func sendWireAuth(ctx context.Context, conn net.Conn, br *bufio.Reader, req wireAuthRequest) (wireAuthResponse, error) {
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
 	})
@@ -392,13 +515,6 @@ func performWireAuth(ctx context.Context, conn net.Conn, br *bufio.Reader, req w
 	var resp wireAuthResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
 		return wireAuthResponse{}, fmt.Errorf("wireless: decode %s auth reply: %w", req.Op, err)
-	}
-	if !strings.EqualFold(resp.Status, "ok") {
-		msg := strings.TrimSpace(resp.Error)
-		if msg == "" {
-			msg = "rejected"
-		}
-		return wireAuthResponse{}, fmt.Errorf("wireless: %s failed: %s", req.Op, msg)
 	}
 	return resp, nil
 }
@@ -458,6 +574,6 @@ type tlsLink struct {
 
 func (l *tlsLink) Read(p []byte) (int, error)  { return l.r.Read(p) }
 func (l *tlsLink) Write(p []byte) (int, error) { return l.conn.Write(p) }
-func (l *tlsLink) Close() error                { return l.conn.Close() }
+func (l *tlsLink) Close() error                { untrackLink(l); return l.conn.Close() }
 func (l *tlsLink) Kind() transport.Kind        { return transport.KindWireless }
 func (l *tlsLink) Serial() string              { return l.serial }

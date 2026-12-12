@@ -85,6 +85,8 @@ sudo tetherx setup-linux
 sudo systemctl enable --now tetherx
 ```
 
+The CLI finds the daemon by trying, in order: `--socket`/`--api` (or `TETHERX_SOCKET`/`TETHERX_API`), your user socket `/run/user/$UID/tetherx.sock`, the system socket `/run/tetherx/tetherx.sock`, then the Web API at `webui_addr` from `/etc/tetherx/config.toml` (default `127.0.0.1:17420`). The system socket is `tetherx:tetherx` mode `0660`; to use it directly (needed for `tetherx forward`) run `sudo usermod -aG tetherx "$USER"` and log in again. Membership gives full control of the daemon. `[control] socket_group = "NAME"` hands the socket to another group instead (the daemon must be a member).
+
 ---
 
 ## Wireless Mode (No USB — TetherX Pro)
@@ -121,6 +123,20 @@ The proxy opens every outbound connection on the phone's cellular `Network` and 
 - **SOCKS5 UDP:** the phone's SOCKS5 server (`192.168.49.1:1081`) supports UDP ASSOCIATE as well as CONNECT, so a travel router running `hev-socks5-tunnel` can carry games, voice chat and QUIC for Roku, Xbox and smart TVs.
 - **`tetherx gateway on|off|status`:** shares this computer's TetherX link over its own Wi-Fi hotspot (NetworkManager shared mode, 2.4 GHz). `on` creates the hotspot if needed (`--password`), enables forwarding, adds the UFW route rule and starts it, skipping anything already in place and never restarting a running hotspot. `off` stops only the hotspot. Neither touches the TetherX daemon. Use `--dry-run` to see the commands.
 
+## Troubleshooting (Linux)
+
+Run `tetherx doctor` first (`--json` for scripts): it checks for the problems below and prints the fix for each. Every config key with its default is in [`packaging/linux/config.example.toml`](packaging/linux/config.example.toml).
+
+- **Laptop suspends on battery and the tether drops.** `[power] keep_awake = true` (default) blocks idle sleep while a phone is connected, until the battery reaches `battery_floor_pct` (default 15%). The system service needs the PolicyKit rule `/etc/polkit-1/rules.d/49-tetherx.rules` (installed by `sudo tetherx setup-linux` or `sudo sh scripts/enable-boot.sh`). GNOME's own idle suspend on battery can still win; turn it off with `gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'`.
+- **Closing the lid suspends.** By design keep-awake never blocks the lid. To keep running with the lid shut: `sudo mkdir -p /etc/systemd/logind.conf.d && printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\n' | sudo tee /etc/systemd/logind.conf.d/tetherx-lid.conf` (applies at next boot).
+- **Tetrd is installed.** Tetrd's daemon and its adb server fight TetherX for the phone. Quit it and stop its autostart: `/opt/Tetrd/tetrd --quit; rm ~/.config/autostart/tetrd.desktop` (or `sudo apt remove tetrd`).
+- **UFW is on and nothing loads.** Allow traffic arriving on the TUN: `sudo ufw allow in on tetherx0`. If you share the link over a hotspot, also `sudo ufw route allow in on <wifi-iface> out on tetherx0`.
+- **The laptop hotspot doesn't come back after suspend.** NetworkManager won't restart a hotspot whose `connection.autoconnect` is `no`: `nmcli connection modify <hotspot> connection.autoconnect yes` (or `sudo sh scripts/enable-boot.sh --hotspot-autoconnect`).
+- **Galaxy (or another Android phone) won't rejoin the laptop hotspot on its own.** The hotspot's internet comes from the phone, so Android marks it "no internet" and Samsung's auto-reconnect / *Switch to mobile data* skips it. On the phone, open the network in Wi-Fi settings and turn on **Auto reconnect**, and when Android asks "This network has no internet access. Stay connected?" tick *Don't ask again* and tap **Yes**.
+- **CLI says it can't reach the daemon.** Add yourself to the socket group: `sudo usermod -aG tetherx "$USER"` (or `sudo sh scripts/enable-boot.sh --socket-group`), then log out and back in.
+
+---
+
 ## Building from Source
 
 ### Prerequisites
@@ -133,6 +149,13 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o tetherx ./cmd/tetherx
 
 # Linux full build with USB AOA:
 go build -trimpath -ldflags="-s -w" -tags aoa -o tetherx ./cmd/tetherx
+
+# Release build (daemon with version/build-time ldflags + Android APK into dist/):
+sh scripts/build-release.sh            # --no-apk for the daemon only; TAGS=aoa for USB AOA
+
+# Release builds by hand: stamp version + build time (the git revision/dirty flag are automatic).
+# The version itself lives in internal/version/version.go; `tetherx version` shows all of it.
+go build -trimpath -ldflags="-s -w -X github.com/tetherx/tetherx/internal/version.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -tags aoa -o tetherx ./cmd/tetherx
 
 # Android APK:
 cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew assembleDebug
@@ -152,10 +175,12 @@ cd android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./gradlew assembleDeb
 | `tetherx up [serial] [--mode forward\|both\|reverse\|lan] [--transport auto\|adb\|aoa\|wifi]` | Connect and configure a device |
 | `tetherx pair <6-digit-code\|uri>` | Pair a wireless peer (requires Pro) |
 | `tetherx down [serial]` | Disconnect a device |
-| `tetherx status [--json]` | Show daemon, uplink, RTT, TUN/Auto-Proxy, and license status |
+| `tetherx status [--json]` | Show primary, each phone (link/RTT/rate/health), bonding, routing, and health warnings |
 | `tetherx devices [--json]` | List observed ADB / AOA devices |
 | `tetherx logs [--limit N] [--follow]` | Show recent daemon events and DNS query logs |
-| `tetherx doctor [--recover]` | Diagnose & recover stale routing or proxy snapshots |
+| `tetherx bond [auto\|spread\|off\|on\|status]` | [Pro] Bond all connected phones (`auto` spills over when the primary is saturated) |
+| `tetherx doctor [--recover] [--json]` | Check the environment (Tetrd, UFW, suspend, battery, hotspot, MTU) & recover stale routing or proxy snapshots |
+| `tetherx version [--json]` | Print version, git revision, dirty flag, and build time |
 | `tetherx setup-linux [--dry-run]` | Install Linux least-privilege `systemd` (`CAP_NET_ADMIN`) & `udev` rules |
 
 ---

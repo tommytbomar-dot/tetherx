@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,6 +172,8 @@ func TestSPKIPinnedTLSPairAndDial(t *testing.T) {
 					}
 					_, _ = io.WriteString(c, `{"status":"ok"}`+"\n")
 					_, _ = io.Copy(c, br)
+				default: // an app without pairing v2
+					_, _ = io.WriteString(c, `{"status":"error","error":"unsupported op"}`+"\n")
 				}
 			}(conn)
 		}
@@ -240,13 +244,23 @@ func TestSPKIPinnedTLSPairAndDial(t *testing.T) {
 		t.Fatalf("wireless link echo mismatch: got %q err=%v", string(buf[:n]), err)
 	}
 
-	// 4. 6-digit code pairing (PairWithCode) pins SPKI via TOFU and authenticates cleanly.
-	if _, err := PairWithCode(ctx, host, port, "999999", store); err == nil {
+	// 4. 6-digit code pairing with an app that lacks v2 is refused unless explicitly
+	// allowed (--insecure-legacy), then pins SPKI via TOFU and authenticates cleanly.
+	if _, err := PairWithCode(ctx, host, port, validToken, store); !errors.Is(err, ErrLegacyPhone) {
+		t.Fatalf("legacy phone without opt-in: err=%v, want ErrLegacyPhone", err)
+	}
+	legacy := CodePairOptions{InsecureLegacy: true}
+	if _, err := PairWithCodeOpts(ctx, host, port, "999999", store, legacy); err == nil {
 		t.Fatal("expected PairWithCode to reject wrong code")
 	}
-	codePeer, err := PairWithCode(ctx, host, port, validToken, store)
+	var warned atomic.Int32
+	legacy.Warn = func(string) { warned.Add(1) }
+	codePeer, err := PairWithCodeOpts(ctx, host, port, validToken, store, legacy)
 	if err != nil {
 		t.Fatalf("PairWithCode failed: %v", err)
+	}
+	if warned.Load() == 0 {
+		t.Fatal("legacy pairing did not warn")
 	}
 	if codePeer.DeviceID != "DEV-1" || codePeer.Name != "Pixel Test" || codePeer.Fingerprint != fp {
 		t.Fatalf("unexpected PairWithCode peer: %+v", codePeer)
@@ -305,5 +319,220 @@ func TestIsLocalNonTunIPv4(t *testing.T) {
 	}
 	if isLocalNonTunIPv4("not-an-ip") {
 		t.Fatal("expected malformed IP to return false")
+	}
+}
+
+// fakePhone is a TetherX wireless listener stand-in speaking pairing v2 (or only the
+// legacy "pair" op when legacy is set) that accepts only its own pairing code.
+type fakePhone struct {
+	fp       string
+	pairs    atomic.Int32 // pairing attempts received (hello, or legacy pair)
+	finishes atomic.Int32 // pair2_finish messages received
+	accepted atomic.Int32 // pairings accepted
+	ln       net.Listener
+	mu       sync.Mutex
+	secrets  map[string]string // client_id -> client_secret
+}
+
+func startFakePhone(t *testing.T, addr, code, deviceID, name string) *fakePhone {
+	return startFakePhoneOpts(t, addr, code, deviceID, name, false)
+}
+
+func startFakePhoneOpts(t *testing.T, addr, code, deviceID, name string, legacy bool) *fakePhone {
+	t.Helper()
+	tlsCfg, fp := generateTestTLSConfig(t)
+	ln, err := tls.Listen("tcp", addr, tlsCfg)
+	if err != nil {
+		t.Fatalf("listen %s: %v", addr, err)
+	}
+	ph := &fakePhone{fp: fp, ln: ln, secrets: map[string]string{}}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go ph.serve(c, code, deviceID, name, legacy)
+		}
+	}()
+	return ph
+}
+
+func (ph *fakePhone) serve(c net.Conn, code, deviceID, name string, legacy bool) {
+	defer c.Close()
+	br := bufio.NewReader(c)
+	line, rerr := br.ReadBytes('\n')
+	if rerr != nil {
+		return // reachability probe: handshake then close
+	}
+	var req wireAuthRequest
+	_ = json.Unmarshal(line, &req)
+	reply := func(v any) {
+		raw, _ := json.Marshal(v)
+		_, _ = c.Write(append(raw, '\n'))
+	}
+	switch {
+	case req.Op == "pair" && legacy:
+		ph.pairs.Add(1)
+		if req.Token != code {
+			reply(wireAuthResponse{Status: "error", Error: "invalid pairing token"})
+			return
+		}
+	case req.Op == pairV2OpHello && !legacy:
+		ph.pairs.Add(1)
+		nonceP, _ := randomB64(32)
+		reply(wireAuthResponse{Status: "ok", Nonce: nonceP,
+			Proof: PairV2Proof(code, pairV2RolePhone, req.Nonce, nonceP, ph.fp, req.ClientID, req.Commit)})
+		line, rerr = br.ReadBytes('\n')
+		if rerr != nil {
+			return // laptop hung up: the real phone rotates its code here
+		}
+		var fin wireAuthRequest
+		_ = json.Unmarshal(line, &fin)
+		ph.finishes.Add(1)
+		if fin.Op != pairV2OpFinish || fin.ClientID != req.ClientID ||
+			PairV2Commit(code, req.Nonce, fin.Reveal) != req.Commit ||
+			fin.Proof != PairV2Proof(code, pairV2RoleLap, req.Nonce, nonceP, ph.fp, req.ClientID, req.Commit) {
+			reply(wireAuthResponse{Status: "error", Error: "pairing proof mismatch"})
+			return
+		}
+		req = fin
+	default:
+		reply(wireAuthResponse{Status: "error", Error: "unsupported op"})
+		return
+	}
+	ph.mu.Lock()
+	ph.secrets[req.ClientID] = req.ClientSecret
+	ph.mu.Unlock()
+	ph.accepted.Add(1)
+	reply(wireAuthResponse{Status: "ok", DeviceID: deviceID, DeviceName: name})
+}
+
+// startTwoPhones starts phones at 127.0.0.1:P and 127.0.0.2:P (same port, like two
+// phones on one hotspot) and makes discovery return both, the first phone first.
+func startTwoPhones(t *testing.T) (pixel, galaxy *fakePhone, port int) {
+	t.Helper()
+	for range 20 {
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port = probe.Addr().(*net.TCPAddr).Port
+		_ = probe.Close()
+		l2, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		_ = l2.Close()
+		pixel = startFakePhone(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), "111111", "tx-pixel", "Pixel 10 Pro XL")
+		galaxy = startFakePhone(t, net.JoinHostPort("127.0.0.2", strconv.Itoa(port)), "222222", "tx-galaxy", "SM-S938U")
+		prev := discoverHosts
+		discoverHosts = func(string) []string { return []string{"127.0.0.1", "127.0.0.2"} }
+		t.Cleanup(func() { discoverHosts = prev })
+		return pixel, galaxy, port
+	}
+	t.Skip("cannot bind the same port on 127.0.0.1 and 127.0.0.2")
+	return nil, nil, 0
+}
+
+func TestPairWithCodeFindsRightPhoneAmongTwo(t *testing.T) {
+	pixel, galaxy, port := startTwoPhones(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Empty store: the Pixel is tried first, rejects the Galaxy's code, and pairing moves on.
+	store, err := NewStore(filepath.Join(t.TempDir(), "peers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := PairWithCode(ctx, "", port, "222-222", store)
+	if err != nil {
+		t.Fatalf("PairWithCode: %v", err)
+	}
+	if peer.DeviceID != "tx-galaxy" || peer.Host != "127.0.0.2" || peer.Fingerprint != galaxy.fp {
+		t.Fatalf("paired wrong phone: %+v", peer)
+	}
+	if pixel.pairs.Load() != 1 || pixel.accepted.Load() != 0 || galaxy.accepted.Load() != 1 {
+		t.Fatalf("pair attempts: pixel=%d/%d galaxy=%d", pixel.pairs.Load(), pixel.accepted.Load(), galaxy.accepted.Load())
+	}
+
+	// Pixel already paired at 127.0.0.1: its host is tried last, so it never sees the code.
+	store2, err := NewStore(filepath.Join(t.TempDir(), "peers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store2.Upsert(Peer{DeviceID: "tx-pixel", Host: "127.0.0.1", Port: port, Fingerprint: pixel.fp, ClientID: "c", ClientSecret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PairWithCode(ctx, "", port, "222222", store2); err != nil {
+		t.Fatalf("PairWithCode with Pixel paired: %v", err)
+	}
+	if pixel.pairs.Load() != 1 {
+		t.Fatalf("paired Pixel should be tried last, got %d pair attempts", pixel.pairs.Load())
+	}
+	if got := len(store2.List()); got != 2 {
+		t.Fatalf("store has %d peers, want 2", got)
+	}
+
+	// A code no phone shows fails cleanly after trying both.
+	_, err = PairWithCode(ctx, "", port, "333333", nil)
+	if err == nil || !strings.Contains(err.Error(), "no phone accepted") || !errors.Is(err, errPhoneProof) {
+		t.Fatalf("wrong code: err=%v", err)
+	}
+}
+
+func TestProbeAndResolveHostIgnoresOtherPhone(t *testing.T) {
+	pixel, galaxy, port := startTwoPhones(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Galaxy's stored host now answers as the Pixel (IP reuse): must resolve to the Galaxy.
+	gPeer := Peer{DeviceID: "tx-galaxy", Host: "127.0.0.1", Port: port, Fingerprint: galaxy.fp}
+	if host, ok := ProbeAndResolveHost(ctx, gPeer); !ok || host != "127.0.0.2" {
+		t.Fatalf("galaxy resolve = %q,%v; want 127.0.0.2", host, ok)
+	}
+	pPeer := Peer{DeviceID: "tx-pixel", Host: "127.0.0.1", Port: port, Fingerprint: pixel.fp}
+	if host, ok := ProbeAndResolveHost(ctx, pPeer); !ok || host != "127.0.0.1" {
+		t.Fatalf("pixel resolve = %q,%v; want 127.0.0.1", host, ok)
+	}
+
+	// Galaxy offline: only the Pixel answers on the port; that must not count as the Galaxy.
+	_ = galaxy.ln.Close()
+	if host, ok := ProbeAndResolveHost(ctx, Peer{DeviceID: "tx-galaxy", Host: "127.0.0.2", Port: port, Fingerprint: galaxy.fp}); ok {
+		t.Fatalf("offline galaxy resolved to %q (the Pixel)", host)
+	}
+}
+
+func TestStoreUpdateHostSkipsStaleRecord(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "peers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upsert(Peer{DeviceID: "tx-g", Host: "10.42.0.50", ClientID: "new", ClientSecret: "s2"}); err != nil {
+		t.Fatal(err)
+	}
+	// A scan that read the record before a re-pair (old client id) must not touch it.
+	if err := store.UpdateHost("tx-g", "old", "10.42.0.99"); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := store.Get("tx-g"); p.Host != "10.42.0.50" || p.ClientSecret != "s2" {
+		t.Fatalf("stale UpdateHost changed record: %+v", p)
+	}
+	if err := store.UpdateHost("tx-g", "new", "10.42.0.99"); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := store.Get("tx-g"); p.Host != "10.42.0.99" || p.ClientSecret != "s2" {
+		t.Fatalf("UpdateHost: %+v", p)
+	}
+	// A removed peer is not brought back.
+	if err := store.Remove("tx-g"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateHost("tx-g", "new", "10.42.0.7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Get("tx-g"); ok {
+		t.Fatal("UpdateHost resurrected a removed peer")
 	}
 }

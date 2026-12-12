@@ -9,7 +9,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/tetherx/tetherx/internal/failover"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,12 +26,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
 	mdns "github.com/miekg/dns"
 
+	"github.com/tetherx/tetherx/internal/budget"
 	"github.com/tetherx/tetherx/internal/config"
 	"github.com/tetherx/tetherx/internal/control"
 	"github.com/tetherx/tetherx/internal/desktopproxy"
@@ -37,14 +39,17 @@ import (
 	"github.com/tetherx/tetherx/internal/license"
 	"github.com/tetherx/tetherx/internal/netmgr"
 	"github.com/tetherx/tetherx/internal/netstack"
+	"github.com/tetherx/tetherx/internal/power"
 	"github.com/tetherx/tetherx/internal/proto"
 	"github.com/tetherx/tetherx/internal/proxy"
+	"github.com/tetherx/tetherx/internal/qos"
 	"github.com/tetherx/tetherx/internal/session"
 	"github.com/tetherx/tetherx/internal/transport"
 	"github.com/tetherx/tetherx/internal/transport/adb"
 	"github.com/tetherx/tetherx/internal/transport/aoa"
 	"github.com/tetherx/tetherx/internal/transport/wireless"
 	"github.com/tetherx/tetherx/internal/tun"
+	"github.com/tetherx/tetherx/internal/uplink"
 	"github.com/tetherx/tetherx/packaging"
 )
 
@@ -119,13 +124,20 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 	mgr := session.NewManager(leases)
+	mgr.SetBondMode(session.BondMode(cfg.Network.EffectiveBondingMode()))
+	mgr.SetBondSticky(cfg.Network.BondingSticky())
+	uplinkGate := uplink.NewGate(uplink.DefaultMaxWaiters, holdWaitFor(cfg)) // gateway hold-down (holddown.go)
 	var dnsSrvRef atomic.Pointer[dns.Server]
-	dnsDial := makeDNSDialer(mgr, &dnsSrvRef)
+	dnsDial := holdDNSDialer(makeDNSDialer(mgr, &dnsSrvRef), mgr, uplinkGate)
 	dnsSrv, err := dns.NewServer(cfg.DNS, dnsDial)
 	if err != nil {
 		return err
 	}
 	dnsSrvRef.Store(dnsSrv)
+	defer dnsSrv.Close()
+	_, _ = dnsSrv.EnablePersistence(paths.StateDir) // warm cache across restarts (disable_cache_persist)
+	// No phone uplink: answer expired cache entries at once (serve-stale) instead of waiting.
+	dnsSrv.SetOnlineFunc(func() bool { return mgr.PrimaryForward() != nil })
 
 	stackCfg, err := buildNetstackConfig(cfg)
 	if err != nil {
@@ -136,8 +148,12 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 	defer stk.Close()
+	stk.SetUplinkGate(uplinkGate)
 
 	d := newDaemonRuntime(cfg, paths, mgr, stk, dnsSrv, nm, dp, stackCfg, *adbFlag)
+	d.hold.gate = uplinkGate
+	mgr.SetLogf(d.logf) // automatic primary switches
+	d.smooth = qos.NewService(qos.Options{Params: qosParams(cfg.QoS), Logf: d.logf})
 	if recErr != nil {
 		d.logf("warn", "stale netstate recovery failed: %v", recErr)
 	} else if recoveredStale {
@@ -165,15 +181,19 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 
+	liveCfg := d.getConfig()
+	budgetTracker := newBudgetTracker(paths, liveCfg, d.logf)
+	d.budgetTracker = budgetTracker
+	latencyRunner := d.newLatencyRunner()
 	sockMode := os.FileMode(0o600)
-	if *system {
+	if *system || strings.TrimSpace(liveCfg.Control.SocketGroup) != "" {
 		sockMode = 0o660
 	}
-	liveCfg := d.getConfig()
 	ctrlSrv := control.NewServer(control.Options{
 		WebUIAddr:   liveCfg.Control.WebUIAddr,
 		SocketPath:  paths.SocketFile,
 		SocketMode:  sockMode,
+		SocketGroup: liveCfg.Control.SocketGroup,
 		ConfigPath:  paths.ConfigFile,
 		Config:      liveCfg,
 		Manager:     mgr,
@@ -188,11 +208,11 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		Doctor: func(c context.Context, rec bool) (control.DoctorReport, error) {
 			return runDoctorChecks(c, paths, rec), nil
 		},
-		Logs:              d.recentLogs,
-		TUNStatus:         d.getTUNStatus,
-		SystemProxyStatus: d.getSystemProxyStatus,
-		SelfTest:          d.runSelfTest,
-		SetupTUN:          d.setupTUN,
+		Logs:               d.recentLogs,
+		TUNStatus:          d.getTUNStatus,
+		SystemProxyStatus:  d.getSystemProxyStatus,
+		SelfTest:           d.runSelfTest,
+		SetupTUN:           d.setupTUN,
 		OnModeChange:       d.changeMode,
 		PairWireless:       d.pairWireless,
 		ListWirelessPeers:  d.listWirelessPeers,
@@ -200,11 +220,22 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		LicenseStatus:      d.licenseStatus,
 		ActivateLicense:    d.activateLicense,
 		DeactivateLicense:  d.deactivateLicense,
+		PowerStatus:        d.powerStatus,
+		Budget:             budgetTracker,
+		ResumeStatus:       d.resumeStatus,
+		QoSStatus:          d.qosStatus,
+		SetQoSMode:         d.setQoSMode,
+		FailoverStatus:     d.failoverStatus,
+		FailoverPlan:       d.failoverPlan,
+		LatencyTest:        latencyRunner,
 	})
+	latencyRunner.SetOnChange(ctrlSrv.NotifyChange)
 	mgr.SetOnChange(func() {
 		dnsSrv.CloseIdleConnections()
 		d.syncGateway()
 		ctrlSrv.NotifyChange()
+		d.notifyPower()
+		d.notifyFailover()
 	})
 
 	if err := ctrlSrv.Start(daemonCtx); err != nil {
@@ -233,6 +264,35 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		d.wirelessSupervisorLoop(daemonCtx, ctrlSrv)
 	}()
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		envHealthLoop(daemonCtx, time.Minute)
+	}()
+	d.startPower(daemonCtx, &wg) // keep the laptop awake while phones share; reconnect on resume
+	// Data budget (budget.go): per-phone/per-client usage; removes its nft table on exit.
+	startBudget(daemonCtx, &wg, budgetTracker, mgr)
+
+	// Smooth mode (anti-bufferbloat shaping), off by default; removes shaping on exit.
+	d.startSmooth(daemonCtx, &wg)
+	d.startFailover(daemonCtx, &wg) // backup uplink when no phone returns within the hold-down
+
+	// Measure each phone's speed once a second; bonding shares connections by it.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-daemonCtx.Done():
+				return
+			case now := <-t.C:
+				d.mgr.SampleRates(now)
+			}
+		}
+	}()
+
 	if d.isAOASupported() && (strings.EqualFold(liveCfg.Transport.Preferred, "aoa") || liveCfg.Transport.AOAAutoSwitch) {
 		wg.Add(1)
 		go func() {
@@ -249,6 +309,9 @@ func cmdDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) err
 }
 
 type daemonRuntime struct {
+	resumeOnce  sync.Once
+	resumeVault *session.ResumeVault
+
 	paths     config.Paths
 	mgr       *session.Manager
 	stk       *netstack.Stack
@@ -257,6 +320,10 @@ type daemonRuntime struct {
 	netMgr    *netmgr.Manager
 	deskProxy *desktopproxy.Manager
 	stackCfg  netstack.Config
+	smooth    *qos.Service // Smooth mode (smooth.go); nil in tests
+	// budgetTracker is the data budget (budget.go); saveConfig pushes [budget]
+	// changes to it. Set before the control server starts; nil in tests.
+	budgetTracker *budget.Tracker
 
 	cfgMu sync.RWMutex
 	cfg   config.Config
@@ -266,6 +333,7 @@ type daemonRuntime struct {
 	tunName string
 	tunInfo control.TUNInfo
 	gwMu    sync.Mutex
+	hold    gatewayHold // make-before-break hold-down, guarded by gwMu (holddown.go)
 
 	proxyMu       sync.Mutex
 	socks5Proxies []*proxy.SOCKS5
@@ -286,6 +354,17 @@ type daemonRuntime struct {
 	wirelessStore    *wireless.Store
 	licenseStore     *license.Store
 	wirelessGen      uint64
+	// wirelessRetrying holds the reconnect loop running for a Wi-Fi phone after a drop
+	// (see retryWirelessSoon); the periodic scan leaves probing that phone to it.
+	wirelessRetrying map[string]*wirelessRetry
+	// wirelessScanNow makes the periodic Wi-Fi scan run at once (see kickWireless).
+	wirelessScanNow chan struct{}
+	// connectFails rate-limits logging of failed automatic connects, by serial.
+	connectFails map[string]connectFailLog
+
+	// wirelessProbeFn and wirelessDialFn reach a paired phone over Wi-Fi; tests replace them.
+	wirelessProbeFn func(ctx context.Context, peer wireless.Peer) (string, bool)
+	wirelessDialFn  func(ctx context.Context, peer wireless.Peer) (transport.Link, error)
 
 	aoaSupportedFn func() bool
 	aoaConnectFn   func(ctx context.Context, serial string) (transport.Link, error)
@@ -294,7 +373,16 @@ type daemonRuntime struct {
 	logMu sync.Mutex
 	logs  []control.LogEntry
 
+	power    atomic.Pointer[power.Controller] // keep-awake / resume (see power.go)
+	failover atomic.Pointer[failover.Manager] // backup uplink (see failover.go)
+
 	wg sync.WaitGroup
+}
+
+// sessionResumeVault returns the daemon-wide session-resume vault (created on first use).
+func (d *daemonRuntime) sessionResumeVault() *session.ResumeVault {
+	d.resumeOnce.Do(func() { d.resumeVault = session.NewResumeVault(session.ResumeConfig{Enabled: true}) })
+	return d.resumeVault
 }
 
 func newDaemonRuntime(cfg config.Config, paths config.Paths, mgr *session.Manager, stk *netstack.Stack, dnsSrv *dns.Server, nm *netmgr.Manager, dp *desktopproxy.Manager, stackCfg netstack.Config, adbAddr string) *daemonRuntime {
@@ -331,6 +419,11 @@ func newDaemonRuntime(cfg config.Config, paths config.Paths, mgr *session.Manage
 		aoaSupportedFn:   aoa.Supported,
 		aoaConnectFn:     aoa.Connect,
 		aoaScanFn:        aoa.Scan,
+		wirelessRetrying: make(map[string]*wirelessRetry),
+		wirelessScanNow:  make(chan struct{}, 1),
+		connectFails:     make(map[string]connectFailLog),
+		wirelessProbeFn:  wireless.ProbeAndResolveHost,
+		wirelessDialFn:   wireless.Dial,
 	}
 }
 
@@ -403,6 +496,8 @@ func (d *daemonRuntime) syncGateway() {
 	defer d.gwMu.Unlock()
 
 	hasForward := d.mgr.PrimaryForward() != nil
+	d.noteUplinkLocked(hasForward, tunName)
+	defer d.updateUplinkGateLocked()
 	if tunName != "" && d.netMgr != nil {
 		if hasForward && !d.netMgr.Active() {
 			dnsServers := tunDNSServers(d.getConfig(), d.stackCfg)
@@ -421,7 +516,7 @@ func (d *daemonRuntime) syncGateway() {
 				})
 				d.logf("info", "system-wide Forward Tether gateway enabled on %s", tunName)
 			}
-		} else if !hasForward && d.netMgr.Active() {
+		} else if !hasForward && d.netMgr.Active() && !d.holdGatewayLocked(tunName) {
 			if err := d.netMgr.DisableGateway(); err != nil {
 				d.logf("warn", "disable gateway on %s failed: %v", tunName, err)
 			} else {
@@ -481,6 +576,7 @@ func parseProxyHostPort(addr string) (string, int) {
 
 func (d *daemonRuntime) cleanupTUNAndGateway() {
 	d.gwMu.Lock()
+	d.stopGatewayHoldLocked()
 	if d.deskProxy != nil {
 		if err := d.deskProxy.Disable(); err != nil {
 			d.logf("warn", "GNOME desktop proxy cleanup failed: %v", err)
@@ -546,6 +642,29 @@ func (d *daemonRuntime) saveConfig(cfg config.Config) error {
 	d.cfgMu.Lock()
 	d.cfg = cfg
 	d.cfgMu.Unlock()
+	if d.mgr != nil {
+		d.mgr.SetBondSticky(cfg.Network.BondingSticky())
+	}
+	if d.budgetTracker != nil {
+		d.budgetTracker.SetConfig(cfg.Budget)
+	}
+	if d.smooth != nil {
+		d.smooth.SetParams(qosParams(cfg.QoS))
+		if err := d.smooth.SetMode(context.Background(), cfg.QoS.Mode); err != nil {
+			d.logf("warn", "smooth mode: %v", err)
+		}
+	}
+	if mode := session.BondMode(cfg.Network.EffectiveBondingMode()); d.mgr != nil && d.mgr.BondMode() != mode {
+		d.mgr.SetBondMode(mode)
+		switch mode {
+		case session.BondAuto:
+			d.logf("info", "phone bonding AUTO: primary phone only, spilling new sites to other phones when it is saturated or unhealthy")
+		case session.BondSpread:
+			d.logf("info", "phone bonding SPREAD: new connections are spread across all connected phones")
+		default:
+			d.logf("info", "phone bonding OFF: new connections use the primary phone only")
+		}
+	}
 	if d.stk != nil {
 		d.stk.SetUserAgentMask(cfg.Network.MaskUserAgent, cfg.Network.UserAgent)
 	}
@@ -608,6 +727,7 @@ func (d *daemonRuntime) startProxies(ctx context.Context, wg *sync.WaitGroup) er
 		d.cfgMu.Unlock()
 		s5 := proxy.NewSOCKS5(ln.Addr().String(), d.mgr.PrimaryForward, d.dnsSrv)
 		s5.SetManager(d.mgr)
+		s5.SetForwardDialer(d.mgr.DialForward)
 		s5.SetSubnets(v4Sub, v6Sub)
 		s5.SetIPv6Mode(cfg.Network.IPv6Mode)
 		s5.SetUserAgentMask(cfg.Network.MaskUserAgent, cfg.Network.UserAgent)
@@ -632,6 +752,7 @@ func (d *daemonRuntime) startProxies(ctx context.Context, wg *sync.WaitGroup) er
 		d.cfgMu.Unlock()
 		hc := proxy.NewHTTPConnect(ln.Addr().String(), d.mgr.PrimaryForward, d.dnsSrv)
 		hc.SetManager(d.mgr)
+		hc.SetForwardDialer(d.mgr.DialForward)
 		hc.SetSubnets(v4Sub, v6Sub)
 		hc.SetIPv6Mode(cfg.Network.IPv6Mode)
 		hc.SetUserAgentMask(cfg.Network.MaskUserAgent, cfg.Network.UserAgent)
@@ -879,27 +1000,60 @@ func (d *daemonRuntime) wirelessSupervisorLoop(ctx context.Context, ctrlSrv *con
 	scanOnce := func() {
 		d.devMu.Lock()
 		gen := d.wirelessGen
+		retrying := maps.Clone(d.wirelessRetrying)
 		d.devMu.Unlock()
 
 		peers := d.wirelessStore.List()
 		present := make(map[string]wireless.Peer, len(peers))
+		var skipped []string
+		var toProbe []wireless.Peer
 		for _, peer := range peers {
 			if s := d.mgr.BySerial(peer.DeviceID); s != nil && !s.IsClosed() && s.Stats().Transport == transport.KindWireless {
 				present[peer.DeviceID] = peer
 				continue
 			}
-			if host, ok := wireless.ProbeAndResolveHost(ctx, peer); ok {
-				if host != peer.Host {
-					peer.Host = host
-					_ = d.wirelessStore.Upsert(peer)
+			if retrying[peer.DeviceID] != nil {
+				// Its reconnect loop probes it every few seconds; leave it to that.
+				skipped = append(skipped, peer.DeviceID)
+				continue
+			}
+			toProbe = append(toProbe, peer)
+		}
+		// Probe in parallel: one away phone (1.5-3 s of timeouts) must not delay the others.
+		found := make([]bool, len(toProbe))
+		var pwg sync.WaitGroup
+		for i := range toProbe {
+			pwg.Add(1)
+			go func() {
+				defer pwg.Done()
+				peer := &toProbe[i]
+				if host, ok := d.probeWireless(ctx, *peer); ok {
+					if host != peer.Host {
+						peer.Host = host
+						_ = d.wirelessStore.UpdateHost(peer.DeviceID, peer.ClientID, host)
+					}
+					found[i] = true
 				}
+			}()
+		}
+		pwg.Wait()
+		for i, peer := range toProbe {
+			if found[i] {
 				present[peer.DeviceID] = peer
 			}
 		}
-		d.handleWirelessSnapshot(ctx, present, gen, ctrlSrv)
+		d.applyWirelessPresence(ctx, gen, ctrlSrv, func(cur map[string]wireless.Peer) map[string]wireless.Peer {
+			for _, serial := range skipped { // keep what the reconnect loop last saw
+				if p, ok := cur[serial]; ok {
+					present[serial] = p
+				}
+			}
+			return present
+		})
 	}
 
 	scanOnce()
+	d.runWirelessWatch(ctx) // hotspot up / new neighbor / wireless.Kick -> scan now
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -908,22 +1062,60 @@ func (d *daemonRuntime) wirelessSupervisorLoop(ctx context.Context, ctrlSrv *con
 			return
 		case <-ticker.C:
 			scanOnce()
+		case <-d.wirelessScanNow:
+			scanOnce()
 		}
 	}
 }
 
 func (d *daemonRuntime) handleWirelessSnapshot(ctx context.Context, present map[string]wireless.Peer, gen uint64, ctrlSrv *control.Server) {
+	_, _ = d.applyWirelessPresence(ctx, gen, ctrlSrv, func(map[string]wireless.Peer) map[string]wireless.Peer { return present })
+}
+
+// handleWirelessPeerProbe folds one phone's probe result into the observed Wi-Fi set
+// and reconciles. It reports whether that phone is being connected, or true when the
+// result was dropped because a pairing change made it stale.
+func (d *daemonRuntime) handleWirelessPeerProbe(ctx context.Context, peer wireless.Peer, reachable bool, gen uint64) bool {
+	applied, connecting := d.applyWirelessPresence(ctx, gen, nil, func(old map[string]wireless.Peer) map[string]wireless.Peer {
+		present := maps.Clone(old)
+		if present == nil {
+			present = make(map[string]wireless.Peer)
+		}
+		if reachable {
+			present[peer.DeviceID] = peer
+		} else {
+			delete(present, peer.DeviceID)
+		}
+		return present
+	}, peer.DeviceID)
+	return !applied || connecting
+}
+
+// applyWirelessPresence replaces the observed Wi-Fi set with next(current), closes
+// sessions of phones that are gone, and connects new candidates. applied is false
+// when a pairing change since gen made the snapshot stale (nothing was done);
+// connecting reports whether a watch serial is being connected (a candidate, or a
+// dial already in flight).
+func (d *daemonRuntime) applyWirelessPresence(ctx context.Context, gen uint64, ctrlSrv *control.Server, next func(map[string]wireless.Peer) map[string]wireless.Peer, watch ...string) (applied, connecting bool) {
 	cfg := d.getConfig()
 	var disconnected []*session.Session
 
 	d.devMu.Lock()
 	if d.wirelessGen != gen {
 		d.devMu.Unlock()
-		return
+		return false, false
 	}
+	present := next(d.wirelessObserved)
 	for serial := range d.wirelessObserved {
 		if _, ok := present[serial]; !ok {
-			if sess := d.mgr.BySerial(serial); sess != nil && sess.Stats().Transport == transport.KindWireless {
+			if sess := d.mgr.BySerial(serial); sess != nil && !sess.IsClosed() && sess.Stats().Transport == transport.KindWireless {
+				// A scan only leaves out a phone that had no live session when it looked,
+				// so a live one connected meanwhile (e.g. by a reconnect retry): keep it
+				// unless the phone was unpaired.
+				if peer, paired := d.wirelessPeer(serial); paired {
+					present[serial] = peer
+					continue
+				}
 				disconnected = append(disconnected, sess)
 			}
 			if _, okADB := d.adbObserved[serial]; !okADB {
@@ -936,9 +1128,191 @@ func (d *daemonRuntime) handleWirelessSnapshot(ctx context.Context, present map[
 	d.wirelessObserved = present
 	d.observed = d.mergeObservedLocked(cfg)
 	candidates, optInPrompts, toClose := d.reconcileLocked(cfg)
+	connecting = slices.ContainsFunc(watch, func(serial string) bool { return d.connecting[serial] })
 	d.devMu.Unlock()
 
 	d.applySnapshotActions(ctx, append(disconnected, toClose...), candidates, optInPrompts, ctrlSrv)
+	return true, connecting || slices.ContainsFunc(candidates, func(c connectCandidate) bool { return slices.Contains(watch, c.serial) })
+}
+
+func (d *daemonRuntime) wirelessPeer(serial string) (wireless.Peer, bool) {
+	if d.wirelessStore == nil {
+		return wireless.Peer{}, false
+	}
+	return d.wirelessStore.Get(serial)
+}
+
+func (d *daemonRuntime) probeWireless(ctx context.Context, peer wireless.Peer) (string, bool) {
+	if d.wirelessProbeFn != nil {
+		return d.wirelessProbeFn(ctx, peer)
+	}
+	return wireless.ProbeAndResolveHost(ctx, peer)
+}
+
+// Reconnect timing after a Wi-Fi session drops: the first try right away, then every
+// 1 s growing to ~3 s (jittered), and it never gives up while the phone is paired and
+// wanted (wirelessRetryWindow 0; tests may set a window). At most one probe+dial per
+// wirelessRetryMin, so a phone that is away is not hammered; an away phone costs one
+// TCP SYN (or nothing while the hotspot is down) per ~3 s. Network events and
+// wireless.Kick restart the schedule at wirelessRetryFirst (see wireless_kick.go).
+var (
+	wirelessRetryFirst  = 200 * time.Millisecond
+	wirelessRetryMin    = 1 * time.Second
+	wirelessRetryMax    = 3 * time.Second
+	wirelessRetryWindow time.Duration
+)
+
+// retryWirelessSoon starts a reconnect loop for a Wi-Fi phone whose session just
+// closed, instead of waiting for the next periodic scan (which also probes every
+// other paired phone first). It stops once the phone is connected again, unpaired,
+// stopped by the user ('tetherx down'), no longer wanted over Wi-Fi (e.g. it is on
+// USB now), or after wirelessRetryWindow.
+func (d *daemonRuntime) retryWirelessSoon(ctx context.Context, serial string) {
+	if d.wirelessStore == nil || ctx.Err() != nil {
+		return
+	}
+	d.devMu.Lock()
+	if d.suppressed[serial] {
+		d.devMu.Unlock()
+		return
+	}
+	if r := d.wirelessRetrying[serial]; r != nil {
+		// Its loop is still running (it reconnected, then dropped again before the
+		// loop noticed): restart that loop's schedule and window.
+		select {
+		case r.wake <- struct{}{}:
+		default:
+		}
+		d.devMu.Unlock()
+		return
+	}
+	if d.wirelessRetrying == nil {
+		d.wirelessRetrying = make(map[string]*wirelessRetry)
+	}
+	r := &wirelessRetry{wake: make(chan struct{}, 1)}
+	d.wirelessRetrying[serial] = r
+	d.devMu.Unlock()
+
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		defer func() {
+			d.devMu.Lock()
+			delete(d.wirelessRetrying, serial)
+			d.devMu.Unlock()
+		}()
+		start := time.Now()
+		delay := wirelessRetryFirst
+		wait := delay
+		for {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-r.wake:
+				timer.Stop()
+				start, delay, wait = time.Now(), wirelessRetryFirst, wirelessRetryFirst
+				continue
+			case <-timer.C:
+			}
+			tried := time.Now()
+			if d.retryWirelessOnce(ctx, serial) || (wirelessRetryWindow > 0 && time.Since(start) >= wirelessRetryWindow) {
+				return
+			}
+			// Space probe starts, not probe ends: a 1.5-3 s probe timeout (phone away)
+			// must not stretch the cadence past ~wirelessRetryMax.
+			delay = nextWirelessRetryDelay(delay)
+			wait = max(delay-time.Since(tried), min(delay, wirelessRetryFirst))
+		}
+	}()
+}
+
+// wirelessRetry is one running reconnect loop; a send on wake restarts its schedule.
+type wirelessRetry struct {
+	wake chan struct{}
+}
+
+// retryWirelessOnce probes serial and, if reachable and still wanted, starts a
+// connect. It returns true when the loop should stop.
+func (d *daemonRuntime) retryWirelessOnce(ctx context.Context, serial string) bool {
+	if s := d.mgr.BySerial(serial); s != nil && !s.IsClosed() {
+		return true
+	}
+	peer, ok := d.wirelessPeer(serial)
+	if !ok {
+		return true
+	}
+	d.devMu.Lock()
+	suppressed, connecting, gen := d.suppressed[serial], d.connecting[serial], d.wirelessGen
+	d.devMu.Unlock()
+	if suppressed {
+		return true
+	}
+	if connecting {
+		return false // a dial is already in flight; look again next round
+	}
+	host, reachable := d.probeWireless(ctx, peer)
+	if reachable && host != peer.Host {
+		peer.Host = host
+		_ = d.wirelessStore.UpdateHost(peer.DeviceID, peer.ClientID, host)
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	if wanted := d.handleWirelessPeerProbe(ctx, peer, reachable, gen); reachable && !wanted {
+		return true // reachable but reconcile won't use Wi-Fi for it (USB, license, ...)
+	}
+	return false
+}
+
+// connectFailLog tracks logging of one device's failed automatic connects.
+type connectFailLog struct {
+	lastLogged time.Time
+	suppressed int // failures since lastLogged that were not logged
+}
+
+// connectFailLogEvery: failed automatic connects to one device are logged at most this often.
+const connectFailLogEvery = 30 * time.Second
+
+// noteConnectResult logs a failed automatic connect, at most once per
+// connectFailLogEvery per device (with a count of the failures in between), and
+// forgets the streak once the device is connected.
+func (d *daemonRuntime) noteConnectResult(serial, transportName string, err error) {
+	if errors.Is(err, context.Canceled) {
+		return // shutting down
+	}
+	now := time.Now()
+	d.devMu.Lock()
+	if d.connectFails == nil {
+		d.connectFails = make(map[string]connectFailLog)
+	}
+	st, seen := d.connectFails[serial]
+	if err == nil {
+		if seen {
+			if s := d.mgr.BySerial(serial); s != nil && !s.IsClosed() {
+				delete(d.connectFails, serial)
+			}
+		}
+		d.devMu.Unlock()
+		return
+	}
+	if seen && now.Sub(st.lastLogged) < connectFailLogEvery {
+		st.suppressed++
+		d.connectFails[serial] = st
+		d.devMu.Unlock()
+		return
+	}
+	d.connectFails[serial] = connectFailLog{lastLogged: now}
+	d.devMu.Unlock()
+	if transportName == "" {
+		transportName = "auto"
+	}
+	if st.suppressed > 0 {
+		d.logf("warn", "connect %s over %s failed: %v (%d more failed attempts since last report)", serial, transportName, err, st.suppressed)
+		return
+	}
+	d.logf("warn", "connect %s over %s failed: %v", serial, transportName, err)
 }
 
 func (d *daemonRuntime) pairWireless(ctx context.Context, req control.WirelessPairRequest) (control.WirelessPeerSummary, error) {
@@ -970,7 +1344,10 @@ func (d *daemonRuntime) pairWireless(ctx context.Context, req control.WirelessPa
 		if port <= 0 {
 			port = wireless.DefaultPort
 		}
-		peer, err = wireless.PairWithCode(ctx, strings.TrimSpace(req.Host), port, code, d.wirelessStore)
+		peer, err = wireless.PairWithCodeOpts(ctx, strings.TrimSpace(req.Host), port, code, d.wirelessStore, wireless.CodePairOptions{
+			InsecureLegacy: req.InsecureLegacy,
+			Warn:           func(msg string) { d.logf("warn", "%s", msg) },
+		})
 	}
 	if err != nil {
 		return control.WirelessPeerSummary{}, err
@@ -987,6 +1364,9 @@ func (d *daemonRuntime) pairWireless(ctx context.Context, req control.WirelessPa
 	d.wirelessObserved[peer.DeviceID] = peer
 	d.observed = d.mergeObservedLocked(d.getConfig())
 	usbActive := d.hasActiveUSBSessionLocked()
+	if usbActive && d.getConfig().Network.Bonding && !d.usbSessionNamedLocked(peer.Name) {
+		usbActive = false // bonding: a different phone on USB doesn't block this one
+	}
 	preferWifi := strings.EqualFold(d.getConfig().Transport.Preferred, string(transport.KindWireless))
 	d.devMu.Unlock()
 
@@ -996,7 +1376,8 @@ func (d *daemonRuntime) pairWireless(ctx context.Context, req control.WirelessPa
 		d.wg.Add(1)
 		go func() {
 			defer d.wg.Done()
-			_ = d.tryConnect(runCtx, peer.DeviceID, "", string(transport.KindWireless), false)
+			err := d.tryConnect(runCtx, peer.DeviceID, "", string(transport.KindWireless), false)
+			d.noteConnectResult(peer.DeviceID, string(transport.KindWireless), err)
 		}()
 	}
 	return control.WirelessPeerSummary{
@@ -1100,7 +1481,8 @@ func (d *daemonRuntime) applySnapshotActions(ctx context.Context, disconnected [
 		d.wg.Add(1)
 		go func() {
 			defer d.wg.Done()
-			_ = d.tryConnect(ctx, c.serial, "", c.transport, c.wake)
+			err := d.tryConnect(ctx, c.serial, "", c.transport, c.wake)
+			d.noteConnectResult(c.serial, c.transport, err)
 		}()
 	}
 }
@@ -1171,6 +1553,26 @@ func (d *daemonRuntime) hasActiveUSBSessionLocked() bool {
 	return false
 }
 
+// usbSessionNamedLocked reports whether an active USB/AOA session has device name
+// name. An empty name counts as a match, so an unknown Wi-Fi phone never doubles
+// up with what may be its own USB link.
+func (d *daemonRuntime) usbSessionNamedLocked(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return true
+	}
+	for _, s := range d.mgr.All() {
+		if s == nil || s.IsClosed() {
+			continue
+		}
+		st := s.Stats()
+		if (st.Transport == transport.KindADB || st.Transport == transport.KindAOA) && strings.EqualFold(strings.TrimSpace(st.DeviceName), name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *daemonRuntime) reconcileLocked(cfg config.Config) ([]connectCandidate, []string, []*session.Session) {
 	seen := make(map[string]struct{}, len(d.adbObserved)+len(d.aoaObserved)+len(d.wirelessObserved))
 	for serial := range d.adbObserved {
@@ -1235,7 +1637,11 @@ func (d *daemonRuntime) reconcileLocked(cfg config.Config) ([]connectCandidate, 
 				continue
 			}
 			if usbActive && strings.EqualFold(cfg.Transport.Preferred, "auto") {
-				continue
+				// A phone on USB normally wins over Wi-Fi. With bonding on, a different
+				// phone may still join over Wi-Fi; the same phone (matched by name) may not.
+				if !cfg.Network.Bonding || d.usbSessionNamedLocked(d.wirelessObserved[serial].Name) {
+					continue
+				}
 			}
 			if strings.EqualFold(cfg.Transport.Preferred, string(transport.KindWireless)) {
 				for _, s := range d.mgr.All() {
@@ -1474,8 +1880,12 @@ func (d *daemonRuntime) tryConnect(sessionCtx context.Context, serial, mode, tra
 		if !ok {
 			return fmt.Errorf("wireless peer %q is not paired", serial)
 		}
+		dial := d.wirelessDialFn
+		if dial == nil {
+			dial = wireless.Dial
+		}
 		dialCtx, dialCancel := context.WithTimeout(sessionCtx, 5*time.Second)
-		link, err = wireless.Dial(dialCtx, peer)
+		link, err = dial(dialCtx, peer)
 		dialCancel()
 	case transport.ActionWaitADBAuth:
 		return fmt.Errorf("device %s is waiting for ADB authorization (%s)", serial, valueOrDash(probed.ADBState))
@@ -1498,9 +1908,10 @@ func (d *daemonRuntime) tryConnect(sessionCtx context.Context, serial, mode, tra
 		MTU:      cfg.Network.MTU,
 		DNS:      dnsAddrs,
 	}
-	if link.Kind() == transport.KindWireless {
-		sessOpts.KeepaliveInterval = 3 * time.Second
-		sessOpts.DeadTimeout = 10 * time.Second
+	sessOpts.KeepaliveInterval, sessOpts.DeadTimeout = sessionTimingFor(link.Kind())
+	if cfg.Network.SessionResume {
+		sessOpts.Resume = session.ResumeConfig{Enabled: true}
+		sessOpts.ResumeVault = d.sessionResumeVault()
 	}
 	sess := session.New(link, sessOpts)
 	if err := d.mgr.Register(sess); err != nil {
@@ -1514,8 +1925,32 @@ func (d *daemonRuntime) tryConnect(sessionCtx context.Context, serial, mode, tra
 		defer d.wg.Done()
 		err := sess.Start(sessionCtx)
 		d.logf("info", "session closed: %s (%v)", serial, err)
+		if link.Kind() == transport.KindWireless {
+			d.retryWirelessSoon(sessionCtx, serial)
+		} else {
+			d.kickWireless(sessionCtx, "usb session closed") // a Wi-Fi phone takes over at once
+		}
 	}()
 	return nil
+}
+
+// Wi-Fi session timing. A weak link (a phone at the edge of Wi-Fi range) can go quiet
+// for many seconds and come back, so the session rides out up to wirelessDeadTimeout
+// of silence instead of dropping every open connection. New connections and the
+// primary role still leave a phone after 5 s of silence (session.bondStaleAfter).
+// The phone app's own Wi-Fi dead timeout is 30 s.
+const (
+	wirelessKeepaliveInterval = 2 * time.Second
+	wirelessDeadTimeout       = 25 * time.Second
+)
+
+// sessionTimingFor returns the keepalive interval and dead-link timeout for a link
+// kind; zero values mean the session defaults (USB: 2 s / 6 s).
+func sessionTimingFor(kind transport.Kind) (keepalive, dead time.Duration) {
+	if kind == transport.KindWireless {
+		return wirelessKeepaliveInterval, wirelessDeadTimeout
+	}
+	return 0, 0
 }
 
 func (d *daemonRuntime) downDevice(_ context.Context, serial string) error {
@@ -1528,6 +1963,8 @@ func (d *daemonRuntime) downDevice(_ context.Context, serial string) error {
 		}
 	}
 	d.devMu.Unlock()
+	d.releaseGatewayHold() // user disconnect: no hold-down
+	defer d.syncGateway()
 
 	if serial != "" {
 		if sess := d.mgr.BySerial(serial); sess != nil {
@@ -1570,6 +2007,7 @@ func (d *daemonRuntime) applySessionMode(serial, mode string, sess *session.Sess
 		d.cfg.Network.Mode = mode
 		d.cfgMu.Unlock()
 	}
+	d.releaseGatewayHold() // user mode change: no hold-down
 	d.syncGateway()
 	return nil
 }
@@ -1604,6 +2042,7 @@ func (d *daemonRuntime) changeMode(serial, mode string) error {
 	d.cfgMu.Lock()
 	d.cfg.Network.Mode = mode
 	d.cfgMu.Unlock()
+	d.releaseGatewayHold() // user mode change: no hold-down
 	d.syncGateway()
 	return nil
 }
@@ -1673,8 +2112,7 @@ func (d *daemonRuntime) closeAllSessions() {
 func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	mode := fs.String("mode", "", "Session mode: both, forward, reverse, lan")
 	transportFlag := fs.String("transport", "", "Preferred transport: auto, adb, aoa, wifi")
 	pos, err := parseFlexibleFlags(fs, args)
@@ -1690,9 +2128,13 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		serial = pos[0]
 	}
 
-	client := newUnixHTTPClient(resolveSocketPath(*system, *sockFlag))
+	client, err := cf.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.close()
 	var frame control.TelemetryFrame
-	if err := doUnixJSON(ctx, client, http.MethodPost, "/api/up", control.UpRequest{
+	if err := client.doJSON(ctx, http.MethodPost, "/api/up", control.UpRequest{
 		Serial:    serial,
 		Mode:      *mode,
 		Transport: *transportFlag,
@@ -1706,8 +2148,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 func cmdDown(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("down", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	pos, err := parseFlexibleFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1721,9 +2162,13 @@ func cmdDown(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		serial = pos[0]
 	}
 
-	client := newUnixHTTPClient(resolveSocketPath(*system, *sockFlag))
+	client, err := cf.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.close()
 	var frame control.TelemetryFrame
-	if err := doUnixJSON(ctx, client, http.MethodPost, "/api/down", map[string]string{"serial": serial}, &frame); err != nil {
+	if err := client.doJSON(ctx, http.MethodPost, "/api/down", map[string]string{"serial": serial}, &frame); err != nil {
 		return err
 	}
 	if serial == "" {
@@ -1734,13 +2179,83 @@ func cmdDown(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	return nil
 }
 
+// cmdBond turns phone bonding on/off or shows it: tetherx bond [on|off|status].
+func cmdBond(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("bond", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := addClientFlags(fs)
+	pos, err := parseFlexibleFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	action := "status"
+	if len(pos) > 0 {
+		action = strings.ToLower(pos[0])
+	}
+	client, err := cf.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.close()
+	var frame control.TelemetryFrame
+	switch action {
+	case "on":
+		if err := client.doJSON(ctx, http.MethodPost, "/api/bonding", map[string]bool{"enabled": true}, &frame); err != nil {
+			return err
+		}
+	case "auto", "spread", "off":
+		if err := client.doJSON(ctx, http.MethodPost, "/api/bonding", map[string]string{"mode": action}, &frame); err != nil {
+			return err
+		}
+	case "status":
+		if err := client.doJSON(ctx, http.MethodGet, "/api/status", nil, &frame); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("usage: tetherx bond [auto|spread|off|on|status]")
+	}
+	state := "OFF (all new connections use the primary phone)"
+	switch {
+	case frame.BondMode == "auto":
+		state = "AUTO (primary phone; new sites spill to other phones when it is saturated or unhealthy; sites stick to one phone)"
+	case frame.Bonding:
+		state = "SPREAD (new connections are spread across all connected phones; public IP may change per connection)"
+	}
+	fmt.Fprintf(stdout, "Phone bonding: %s\n", state)
+	for _, sess := range frame.Sessions {
+		if !sess.Connected {
+			continue
+		}
+		share := ""
+		if frame.Bonding {
+			share = fmt.Sprintf("  %3.0f%% of new connections", frame.BondShare[sess.Serial]*100)
+		}
+		health := ""
+		if h, ok := frame.BondHealth[sess.Serial]; ok {
+			health = fmt.Sprintf("  health %3.0f%%  %d drops/10m", h.Health*100, h.Drops)
+		}
+		primary := ""
+		if sess.Serial == frame.Primary {
+			primary = "  [primary]"
+		}
+		fmt.Fprintf(stdout, "  %-20s %-8s %3d open connections  rtt %.0f ms%s%s%s\n", sess.DeviceName, sess.Transport, frame.BondLoad[sess.Serial], sess.RTTMs, share, health, primary)
+		if why := frame.BondWhy[sess.Serial]; why != "" {
+			fmt.Fprintf(stdout, "      %s\n", why)
+		}
+	}
+	return nil
+}
+
 func cmdPair(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	stateDirFlag := fs.String("state-dir", "", "Override state directory when pairing offline")
 	hostFlag := fs.String("host", "", "Optional phone IP address for 6-digit code pairing")
+	insecureLegacy := fs.Bool("insecure-legacy", false, "Allow 6-digit code pairing with old phone apps that lack secure pairing (sends the code unauthenticated; prefer QR pairing)")
 	pos, err := parseFlexibleFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1752,24 +2267,30 @@ func cmdPair(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return errors.New("usage: tetherx pair <6-digit-code | tetherx://pair?...>")
 	}
 	arg := strings.TrimSpace(pos[0])
-	req := control.WirelessPairRequest{Host: strings.TrimSpace(*hostFlag)}
+	req := control.WirelessPairRequest{Host: strings.TrimSpace(*hostFlag), InsecureLegacy: *insecureLegacy}
+	if *insecureLegacy {
+		fmt.Fprintln(stderr, "WARNING: --insecure-legacy lets an old phone app receive the pairing code over an unauthenticated connection; a rogue device on this network could steal it or impersonate the phone. Prefer updating the app or QR pairing.")
+	}
 	if strings.HasPrefix(strings.ToLower(arg), "tetherx://") {
 		req.URI = arg
 	} else {
 		req.Code = arg
 	}
 
-	sockPath := resolveSocketPath(*system, *sockFlag)
-	client := newUnixHTTPClient(sockPath)
-	var peer control.WirelessPeerSummary
-	if err := doUnixJSON(ctx, client, http.MethodPost, "/api/wireless/pair", req, &peer); err == nil {
+	client, err := cf.connect(ctx)
+	if err == nil {
+		defer client.close()
+		var peer control.WirelessPeerSummary
+		if err := client.doJSON(ctx, http.MethodPost, "/api/wireless/pair", req, &peer); err != nil {
+			return err
+		}
 		fmt.Fprintf(stdout, "Paired wireless device %s (%s:%d)\n", peer.DeviceID, peer.Host, peer.Port)
 		return nil
-	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) && !strings.Contains(err.Error(), "no such file") && !strings.Contains(err.Error(), "connection refused") {
+	} else if !daemonAbsent(err) {
 		return err
 	}
 
-	paths := config.RuntimePaths(*system)
+	paths := config.RuntimePaths(*cf.system)
 	if *stateDirFlag != "" {
 		paths.StateDir = *stateDirFlag
 	}
@@ -1788,7 +2309,10 @@ func cmdPair(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 	} else {
-		saved, err = wireless.PairWithCode(ctx, req.Host, wireless.DefaultPort, req.Code, store)
+		saved, err = wireless.PairWithCodeOpts(ctx, req.Host, wireless.DefaultPort, req.Code, store, wireless.CodePairOptions{
+			InsecureLegacy: req.InsecureLegacy,
+			Warn:           func(msg string) { fmt.Fprintln(stderr, msg) },
+		})
 		if err != nil {
 			return err
 		}
@@ -1800,8 +2324,7 @@ func cmdPair(ctx context.Context, args []string, stdout, stderr io.Writer) error
 func cmdActivate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("activate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon license store")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	cfgFlag := fs.String("config", "", "Override config directory (stores license.key)")
 	pos, err := parseFlexibleFlags(fs, args)
 	if err != nil {
@@ -1815,17 +2338,20 @@ func cmdActivate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	key := strings.TrimSpace(pos[0])
 
-	sockPath := resolveSocketPath(*system, *sockFlag)
-	client := newUnixHTTPClient(sockPath)
 	var st license.Status
-	if err := doUnixJSON(ctx, client, http.MethodPost, "/api/license", map[string]string{"key": key}, &st); err == nil {
+	client, err := cf.connect(ctx)
+	if err == nil {
+		defer client.close()
+		if err := client.doJSON(ctx, http.MethodPost, "/api/license", map[string]string{"key": key}, &st); err != nil {
+			return err
+		}
 		fmt.Fprintf(stdout, "TetherX Pro activated (order=%s, email=%s)\n", valueOrDash(st.OrderID), valueOrDash(st.Email))
 		return nil
-	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) && !strings.Contains(err.Error(), "no such file") && !strings.Contains(err.Error(), "connection refused") {
+	} else if !daemonAbsent(err) {
 		return err
 	}
 
-	paths := config.RuntimePaths(*system)
+	paths := config.RuntimePaths(*cf.system)
 	if *cfgFlag != "" {
 		paths.LicenseFile = filepath.Join(*cfgFlag, "license.key")
 	}
@@ -1840,8 +2366,7 @@ func cmdActivate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 func cmdLicense(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("license", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon license store")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	deactivate := fs.Bool("deactivate", false, "Remove local license key and revert to Free tier")
 	asJSON := fs.Bool("json", false, "Print raw JSON license status")
 	if _, err := parseFlexibleFlags(fs, args); err != nil {
@@ -1851,24 +2376,29 @@ func cmdLicense(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return err
 	}
 
-	sockPath := resolveSocketPath(*system, *sockFlag)
-	client := newUnixHTTPClient(sockPath)
 	var st license.Status
+	client, connErr := cf.connect(ctx)
+	if connErr == nil {
+		defer client.close()
+	}
 	if *deactivate {
-		if err := doUnixJSON(ctx, client, http.MethodDelete, "/api/license", nil, &st); err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "connection refused") {
-				_ = license.NewStore(config.RuntimePaths(*system).LicenseFile, nil).Deactivate()
-				fmt.Fprintln(stdout, "TetherX license removed (reverted to Free tier).")
-				return nil
+		if connErr != nil {
+			if !daemonAbsent(connErr) {
+				return connErr
 			}
+			_ = license.NewStore(config.RuntimePaths(*cf.system).LicenseFile, nil).Deactivate()
+			fmt.Fprintln(stdout, "TetherX license removed (reverted to Free tier).")
+			return nil
+		}
+		if err := client.doJSON(ctx, http.MethodDelete, "/api/license", nil, &st); err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, "TetherX license removed (reverted to Free tier).")
 		return nil
 	}
 
-	if err := doUnixJSON(ctx, client, http.MethodGet, "/api/license", nil, &st); err != nil {
-		st = license.NewStore(config.RuntimePaths(*system).LicenseFile, nil).Status()
+	if connErr != nil || client.doJSON(ctx, http.MethodGet, "/api/license", nil, &st) != nil {
+		st = license.NewStore(config.RuntimePaths(*cf.system).LicenseFile, nil).Status()
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -1886,9 +2416,8 @@ func cmdLicense(ctx context.Context, args []string, stdout, stderr io.Writer) er
 func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
-	asJSON := fs.Bool("json", false, "Print raw JSON status")
+	cf := addClientFlags(fs)
+	asJSON := fs.Bool("json", false, "Print the daemon's raw JSON status")
 	if _, err := parseFlexibleFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -1896,44 +2425,42 @@ func cmdStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 
-	client := newUnixHTTPClient(resolveSocketPath(*system, *sockFlag))
-	var frame control.TelemetryFrame
-	if err := doUnixJSON(ctx, client, http.MethodGet, "/api/status", nil, &frame); err != nil {
+	client, err := cf.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.close()
+	raw, err := client.raw(ctx, http.MethodGet, "/api/status", nil)
+	if err != nil {
 		return err
 	}
 	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(frame)
-	}
-
-	fmt.Fprintf(stdout, "Primary: %s  Mode: %s  Rx: %.2f Mbps  Tx: %.2f Mbps  RTT: %.2f ms\n",
-		valueOrDash(frame.Primary), frame.Mode, frame.RxMbps, frame.TxMbps, frame.RTTMs)
-	fmt.Fprintf(stdout, "Proxies: SOCKS5=%s  HTTP=%s  WebUI=http://%s  TUN=%v\n",
-		valueOrDash(frame.Proxy.Socks5Addr), valueOrDash(frame.Proxy.HTTPAddr), valueOrDash(frame.Proxy.WebUIAddr), frame.TUN.Available)
-	if len(frame.Sessions) == 0 {
-		fmt.Fprintln(stdout, "No active device sessions.")
-		return nil
-	}
-	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SERIAL\tNAME\tTRANSPORT\tMODE\tIPV4\tIPV6\tRTT(ms)\tRX\tTX")
-	for _, s := range frame.Sessions {
-		mark := ""
-		if s.Serial == frame.Primary {
-			mark = "*"
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, bytes.TrimSpace(raw), "", "  "); err != nil {
+			return fmt.Errorf("daemon returned invalid JSON: %w", err)
 		}
-		fmt.Fprintf(tw, "%s%s\t%s\t%s\t%s\t%s\t%s\t%.2f\t%d\t%d\n",
-			s.Serial, mark, valueOrDash(s.DeviceName), strings.ToUpper(string(s.Transport)),
-			s.Mode, fmtAddr(s.IPv4), fmtAddr(s.IPv6), s.RTTMs, s.RxBytes, s.TxBytes)
+		buf.WriteByte('\n')
+		_, err := stdout.Write(buf.Bytes())
+		return err
 	}
-	return tw.Flush()
+	// Per-phone rates need two samples; if the daemon had none recent, sample again.
+	if needsRateResample(raw) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		if again, err := client.raw(ctx, http.MethodGet, "/api/status", nil); err == nil {
+			raw = again
+		}
+	}
+	return formatStatus(stdout, raw, client.ep.String())
 }
 
 func cmdDevices(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("devices", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	asJSON := fs.Bool("json", false, "Print raw JSON")
 	if _, err := parseFlexibleFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1942,9 +2469,13 @@ func cmdDevices(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return err
 	}
 
-	client := newUnixHTTPClient(resolveSocketPath(*system, *sockFlag))
+	client, err := cf.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.close()
 	var devices []control.DeviceSummary
-	if err := doUnixJSON(ctx, client, http.MethodGet, "/api/devices", nil, &devices); err != nil {
+	if err := client.doJSON(ctx, http.MethodGet, "/api/devices", nil, &devices); err != nil {
 		return err
 	}
 	if *asJSON {
@@ -1968,8 +2499,7 @@ func cmdDevices(ctx context.Context, args []string, stdout, stderr io.Writer) er
 func cmdForward(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("forward", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	pos, err := parseFlexibleFlags(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1986,10 +2516,17 @@ func cmdForward(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return err
 	}
 
-	sockPath := resolveSocketPath(*system, *sockFlag)
-	client := newUnixHTTPClient(sockPath)
+	eo := cf.options()
+	eo.UnixOnly = true // the tunnel endpoint is only served on the Unix socket
+	ep, err := resolveControlEndpoint(ctx, eo)
+	if err != nil {
+		return err
+	}
+	client := newDaemonClient(ep)
+	defer client.close()
+	sockPath := ep.Address
 	var frame control.TelemetryFrame
-	if err := doUnixJSON(ctx, client, http.MethodGet, "/api/status", nil, &frame); err != nil {
+	if err := client.doJSON(ctx, http.MethodGet, "/api/status", nil, &frame); err != nil {
 		return err
 	}
 
@@ -2096,8 +2633,7 @@ func tunnelOverControlSocket(ctx context.Context, sockPath, serial string, dst n
 func cmdLogs(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	system := fs.Bool("system", false, "Target system daemon socket")
-	sockFlag := fs.String("socket", "", "Override control Unix socket path")
+	cf := addClientFlags(fs)
 	limit := fs.Int("limit", 50, "Maximum log entries to display")
 	follow := fs.Bool("follow", false, "Continuously poll for new logs")
 	if _, err := parseFlexibleFlags(fs, args); err != nil {
@@ -2107,13 +2643,17 @@ func cmdLogs(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 
-	client := newUnixHTTPClient(resolveSocketPath(*system, *sockFlag))
+	client, err := cf.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.close()
 	printOnce := func() error {
 		var payload struct {
 			DNS    []dns.QueryStat    `json:"dns"`
 			Events []control.LogEntry `json:"events"`
 		}
-		if err := doUnixJSON(ctx, client, http.MethodGet, fmt.Sprintf("/api/logs?limit=%d", *limit), nil, &payload); err != nil {
+		if err := client.doJSON(ctx, http.MethodGet, fmt.Sprintf("/api/logs?limit=%d", *limit), nil, &payload); err != nil {
 			return err
 		}
 		for _, ev := range payload.Events {
@@ -2163,6 +2703,7 @@ func cmdDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	runtimeDirFlag := fs.String("runtime-dir", "", "Override runtime directory (socket & netstate.json)")
 	stateDirFlag := fs.String("state-dir", "", "Override state directory")
 	netstateFlag := fs.String("netstate", "", "Override netstate.json path")
+	jsonFlag := fs.Bool("json", false, "Print the report as JSON")
 	if _, err := parseFlexibleFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -2192,6 +2733,17 @@ func cmdDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 
 	rep := runDoctorChecks(ctx, paths, *recoverFlag)
+	if *jsonFlag {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			return err
+		}
+		if !rep.Healthy {
+			return errors.New("doctor detected failed checks")
+		}
+		return nil
+	}
 	for _, c := range rep.Checks {
 		fmt.Fprintf(stdout, "[%-4s] %-14s %s\n", strings.ToUpper(c.Status), c.Name, c.Detail)
 	}
@@ -2204,7 +2756,7 @@ func cmdDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	return nil
 }
 
-func runDoctorChecks(_ context.Context, paths config.Paths, recover bool) control.DoctorReport {
+func runDoctorChecks(ctx context.Context, paths config.Paths, recover bool) control.DoctorReport {
 	var checks []control.DoctorCheck
 	healthy := true
 	recovered := false
@@ -2271,6 +2823,9 @@ func runDoctorChecks(_ context.Context, paths config.Paths, recover bool) contro
 		if dialErr == nil {
 			_ = conn.Close()
 			checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "ok", Detail: fmt.Sprintf("active at %s", paths.SocketFile)})
+		} else if errors.Is(dialErr, os.ErrPermission) {
+			// Live socket owned by another user (system service): never "recover" it.
+			checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "ok", Detail: fmt.Sprintf("active at %s (socket not accessible to this user; CLI uses the web API)", paths.SocketFile)})
 		} else if recover {
 			if rerr := os.Remove(paths.SocketFile); rerr == nil {
 				recovered = true
@@ -2281,6 +2836,8 @@ func runDoctorChecks(_ context.Context, paths config.Paths, recover bool) contro
 		} else {
 			checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "warn", Detail: fmt.Sprintf("stale socket %s (run doctor --recover)", paths.SocketFile)})
 		}
+	} else if detail, ok := doctorProbeSystemDaemon(); ok {
+		checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "ok", Detail: detail})
 	} else {
 		checks = append(checks, control.DoctorCheck{Name: "daemon", Status: "warn", Detail: "daemon not running"})
 	}
@@ -2320,6 +2877,9 @@ func runDoctorChecks(_ context.Context, paths config.Paths, recover bool) contro
 	} else {
 		checks = append(checks, control.DoctorCheck{Name: "privileges", Status: "ok", Detail: fmt.Sprintf("unprivileged uid=%d (Reverse Tether + SOCKS5/HTTP Forward Tether ready)", os.Getuid())})
 	}
+
+	// 8. Host environment (competing tether apps, firewall, suspend, hotspot); ok/warn only.
+	checks = append(checks, envDoctorChecks(ctx)...)
 
 	return control.DoctorReport{
 		Healthy:   healthy,
@@ -2425,6 +2985,8 @@ Copy-pasteable sudo commands:
   sudo udevadm control --reload-rules && sudo udevadm trigger
   sudo systemctl daemon-reload
   sudo systemctl enable --now tetherx.service
+  # NetworkManager hotspot (AP mode)? Make it return after suspend:
+  #   nmcli connection modify <hotspot> connection.autoconnect yes
 
 Or run directly with root privileges:
   sudo %q setup-linux --bin %q
@@ -2580,8 +3142,10 @@ Or run directly with root privileges:
   Directories:     %s, %s, %s
 
 Next steps:
-  sudo usermod -aG plugdev "$USER"   # allow non-root socket & USB access
+  sudo usermod -aG plugdev "$USER"   # allow non-root USB access
+  sudo usermod -aG tetherx "$USER"   # allow the tetherx CLI to use the daemon socket (log out/in)
   sudo systemctl enable --now tetherx.service
+  nmcli connection modify <hotspot> connection.autoconnect yes   # NetworkManager hotspot: return after suspend
 `,
 		binDest,
 		rootPath(targetService),
@@ -2756,83 +3320,37 @@ func parseFlexibleFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	return pos, nil
 }
 
+// resolveSocketPath is a compatibility shim for older call sites: the first
+// reachable Unix socket in the CLI's resolution order, else the expected path.
+// New code should use addClientFlags(...).connect.
 func resolveSocketPath(system bool, override string) string {
-	if override != "" {
+	o := defaultEndpointOptionsFn(system)
+	o.Socket = override
+	o.UnixOnly = true
+	if ep, err := resolveControlEndpoint(context.Background(), o); err == nil {
+		return ep.Address
+	}
+	switch {
+	case override != "":
 		return override
+	case system || o.UserSocket == "":
+		return o.SystemSocket
 	}
-	if system {
-		return config.RuntimePaths(true).SocketFile
-	}
-	sysSock := config.RuntimePaths(true).SocketFile
-	if conn, err := net.DialTimeout("unix", sysSock, 100*time.Millisecond); err == nil {
-		_ = conn.Close()
-		return sysSock
-	}
-	return config.RuntimePaths(false).SocketFile
+	return o.UserSocket
 }
 
+// newUnixHTTPClient is a compatibility shim; "" dials the default Web API.
 func newUnixHTTPClient(sockPath string) *http.Client {
+	ep := controlEndpoint{Network: "unix", Address: sockPath, Source: "socket"}
 	if strings.TrimSpace(sockPath) == "" {
-		return &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					var d net.Dialer
-					return d.DialContext(ctx, "tcp", "127.0.0.1:17420")
-				},
-			},
-		}
+		ep = controlEndpoint{Network: "tcp", Address: defaultWebUIAddr, Source: "web API"}
 	}
-	return &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", sockPath)
-			},
-		},
-	}
+	return newDaemonClient(ep).http
 }
 
+// doUnixJSON is a compatibility shim over daemonClient for *http.Client callers.
 func doUnixJSON(ctx context.Context, client *http.Client, method, path string, reqBody any, out any) error {
-	var bodyReader io.Reader
-	if reqBody != nil {
-		raw, err := json.Marshal(reqBody)
-		if err != nil {
-			return err
-		}
-		bodyReader = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://tetherx"+path, bodyReader)
-	if err != nil {
-		return err
-	}
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("connect to daemon control socket: %w (is 'tetherx daemon' running?)", err)
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= 400 {
-		var errPayload struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(raw, &errPayload) == nil && errPayload.Error != "" {
-			return errors.New(errPayload.Error)
-		}
-		return fmt.Errorf("daemon returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
-		return json.Unmarshal(raw, out)
-	}
-	return nil
+	return (&daemonClient{ep: controlEndpoint{Network: "unix", Source: "control socket"}, http: client}).doJSON(ctx, method, path, reqBody, out)
 }
 
 func fmtAddr(a netip.Addr) string {
@@ -2923,7 +3441,9 @@ func makeDNSDialer(mgr *session.Manager, _ *atomic.Pointer[dns.Server]) dns.Dial
 		dstAP := netip.AddrPortFrom(ip.Unmap(), port)
 		switch strings.ToLower(network) {
 		case "tcp", "tcp4", "tcp6":
-			return primary.OpenTCP(ctx, dstAP)
+			// DoH/DoT connections follow bonding and fail over to another phone on error.
+			conn, _, derr := mgr.DialForward(ctx, dstAP, 10*time.Second)
+			return conn, derr
 		case "udp", "udp4", "udp6":
 			return dialPhoneUDP(primary, dstAP)
 		default:
@@ -3589,15 +4109,18 @@ func runOpen(ctx context.Context, opts openOptions, stdout io.Writer) error {
 		webuiAddr = "127.0.0.1:17420"
 	}
 
-	sockPath := resolveSocketPath(opts.System, opts.SocketPath)
 	probeDaemonURL := func() string {
-		if sockPath != "" {
+		eo := defaultEndpointOptionsFn(opts.System)
+		eo.Socket = opts.SocketPath
+		eo.UnixOnly = true // Web API probing below uses this config's webui_addr
+		eo.DialTimeout = 200 * time.Millisecond
+		if ep, err := resolveControlEndpoint(ctx, eo); err == nil {
 			var frame control.TelemetryFrame
-			c := newUnixHTTPClient(sockPath)
+			c := newDaemonClient(ep)
 			pCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-			err := doUnixJSON(pCtx, c, http.MethodGet, "/api/status", nil, &frame)
+			err := c.doJSON(pCtx, http.MethodGet, "/api/status", nil, &frame)
 			cancel()
-			c.CloseIdleConnections()
+			c.close()
 			if err == nil && frame.Proxy.WebUIAddr != "" {
 				return "http://" + frame.Proxy.WebUIAddr
 			}

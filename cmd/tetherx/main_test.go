@@ -204,6 +204,16 @@ func TestCLIHelpAndCommandsAgainstControlServer(t *testing.T) {
 		t.Fatalf("expected primary TETHERX-TEST01, got %q", st.Primary)
 	}
 
+	// 3b. bond status shows each phone's health, recent drops, and the primary.
+	outBuf.Reset()
+	if err := run(ctx, []string{"bond", "status", "--socket", sockPath}, &outBuf, &errBuf); err != nil {
+		t.Fatalf("bond status failed: %v stderr=%s", err, errBuf.String())
+	}
+	if out := outBuf.String(); !strings.Contains(out, "Pixel 10 Pro XL") || !strings.Contains(out, "health 100%") ||
+		!strings.Contains(out, "0 drops/10m") || !strings.Contains(out, "[primary]") {
+		t.Fatalf("bond status output missing health/drops/primary:\n%s", out)
+	}
+
 	// 4. Test up, down, devices, logs
 	outBuf.Reset()
 	if err := run(ctx, []string{"up", "TETHERX-TEST01", "--mode", "forward", "--transport", "adb", "--socket", sockPath}, &outBuf, &errBuf); err != nil {
@@ -1603,6 +1613,10 @@ func TestWirelessPairCLIAndControlAPI(t *testing.T) {
 					_, _ = io.WriteString(conn, `{"status":"error","error":"bad token"}`+"\n")
 					return
 				}
+				if req.Op != "pair" && req.Op != "connect" { // an app without pairing v2
+					_, _ = io.WriteString(conn, `{"status":"error","error":"unsupported op"}`+"\n")
+					return
+				}
 				_, _ = io.WriteString(conn, `{"status":"ok"}`+"\n")
 				if req.Op == "connect" {
 					f, ferr := proto.DecodeFrame(br)
@@ -1724,9 +1738,19 @@ func TestWirelessPairCLIAndControlAPI(t *testing.T) {
 		t.Fatalf("expected persisted offline peer, err=%v list=%v", err, offStore)
 	}
 
-	// Verify 6-digit code pairing over HTTP POST /api/wireless/pair.
+	// 6-digit code pairing with an app lacking pairing v2 is refused (the code would go
+	// to an unauthenticated host) unless insecure_legacy is set.
 	body := fmt.Sprintf(`{"code":"tok123","host":%q,"port":%d}`, host, port)
 	respCode, err := http.Post("http://"+ctrl.HTTPAddr()+"/api/wireless/pair", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respCode.Body.Close()
+	if respCode.StatusCode == http.StatusOK {
+		t.Fatal("POST /api/wireless/pair code: legacy phone accepted without insecure_legacy")
+	}
+	body = fmt.Sprintf(`{"code":"tok123","host":%q,"port":%d,"insecure_legacy":true}`, host, port)
+	respCode, err = http.Post("http://"+ctrl.HTTPAddr()+"/api/wireless/pair", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1879,4 +1903,3 @@ func TestLicenseGatingAndActivationAPI(t *testing.T) {
 		t.Fatalf("expected free tier after deactivate, status=%d st=%+v", delResp.StatusCode, delSt)
 	}
 }
-

@@ -150,6 +150,26 @@ func (s *Store) Upsert(peer Peer) error {
 	return nil
 }
 
+// UpdateHost sets deviceID's stored host, but only while its record still has clientID,
+// so a slow reachability scan never writes back credentials replaced by a re-pair
+// or brings back a peer removed meanwhile. A stale call is a no-op.
+func (s *Store) UpdateHost(deviceID, clientID, host string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.peers[deviceID]
+	if !ok || cur.ClientID != clientID || cur.Host == host {
+		return nil
+	}
+	prev := cur
+	cur.Host = host
+	s.peers[deviceID] = cur
+	if err := s.saveLocked(); err != nil {
+		s.peers[deviceID] = prev
+		return err
+	}
+	return nil
+}
+
 // Remove deletes deviceID from the store if present.
 func (s *Store) Remove(deviceID string) error {
 	s.mu.Lock()

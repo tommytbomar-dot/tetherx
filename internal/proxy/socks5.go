@@ -62,6 +62,12 @@ func (s *SOCKS5) SetManager(mgr *session.Manager) {
 	s.router.setManager(mgr)
 }
 
+// SetForwardDialer routes Internet connections through fn (e.g. Manager.DialForward,
+// which follows phone bonding) instead of the selector given at construction.
+func (s *SOCKS5) SetForwardDialer(fn ForwardDialer) {
+	s.router.setForwardDialer(fn)
+}
+
 // SetSubnets overrides the Virtual LAN IPv4 and IPv6 subnets recognized by the proxy.
 func (s *SOCKS5) SetSubnets(v4, v6 netip.Prefix) {
 	s.router.setSubnets(v4, v6)

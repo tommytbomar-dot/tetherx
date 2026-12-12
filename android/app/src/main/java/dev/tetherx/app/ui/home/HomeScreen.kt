@@ -512,6 +512,8 @@ data class WirelessUi(
     val passphrase: String,
     val pairingUri: String,
     val error: String?,
+    val laptopHotspotStatus: String = "",
+    val pairStatus: String = "",
 ) {
     companion object {
         fun from(s: ServiceState, granted: Boolean) = WirelessUi(
@@ -525,6 +527,8 @@ data class WirelessUi(
             passphrase = s.wirelessPassphrase,
             pairingUri = s.wirelessPairingUri,
             error = s.wirelessError,
+            laptopHotspotStatus = s.laptopHotspotStatus,
+            pairStatus = s.wirelessPairStatus,
         )
     }
 }
@@ -594,6 +598,9 @@ private fun WirelessBridgeCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (ui.host.isNotBlank()) TetherXTheme.status.good else MaterialTheme.colorScheme.tertiary,
                 )
+                if (ui.laptopHotspotStatus.isNotBlank()) {
+                    Text("Laptop hotspot: ${ui.laptopHotspotStatus}", style = MaterialTheme.typography.bodySmall)
+                }
                 if (ui.pairCode.isNotBlank()) {
                     val code = if (ui.pairCode.length == 6) ui.pairCode.substring(0, 3) + " " + ui.pairCode.substring(3) else ui.pairCode
                     Surface(
@@ -611,12 +618,20 @@ private fun WirelessBridgeCard(
                                 modifier = Modifier.semantics { contentDescription = "Pairing code ${ui.pairCode.toList().joinToString(" ")}" },
                             )
                             Text(
-                                "Connect your PC's Wi-Fi to this phone's hotspot, then enter this code in TetherX on the PC.",
+                                "Connect your PC's Wi-Fi to this phone's hotspot, then enter this code in TetherX on the PC. Valid for 5 minutes.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                         }
+                    }
+                } else if (ui.host.isNotBlank()) {
+                    if (ui.pairStatus.isNotBlank()) {
+                        Text(ui.pairStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    // Re-sends START_WIRELESS, which opens a fresh 5-minute pairing window.
+                    OutlinedButton(onClick = { onToggle(true) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Show new pairing code")
                     }
                 }
                 if (ui.ssid.isNotBlank()) {

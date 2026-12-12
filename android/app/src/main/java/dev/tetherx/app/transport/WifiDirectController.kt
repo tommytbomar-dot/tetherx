@@ -346,10 +346,22 @@ class WifiDirectController(
 
         fun firstNonLoopbackIpv4(): String = detectBestWirelessEndpoint().ip
 
-        fun detectBestWirelessEndpoint(): LocalWirelessEndpoint =
-            selectBestWirelessEndpoint(collectUpIpv4Interfaces())
+        /**
+         * [stationIp]: IPv4 of the Wi-Fi network this phone is joined to as a client (from
+         * ConnectivityManager), or blank. When set it wins over a Wi-Fi Direct group, so a
+         * bridge switched on before Wi-Fi joined the laptop's hotspot shows the reachable host.
+         */
+        fun detectBestWirelessEndpoint(stationIp: String = ""): LocalWirelessEndpoint =
+            selectBestWirelessEndpoint(collectUpIpv4Interfaces(), stationIp)
 
-        internal fun selectBestWirelessEndpoint(interfaces: List<Pair<String, String>>): LocalWirelessEndpoint {
+        internal fun selectBestWirelessEndpoint(
+            interfaces: List<Pair<String, String>>,
+            stationIp: String = "",
+        ): LocalWirelessEndpoint {
+            val station = stationIp.trim()
+            if (isUsableStationIpv4(station)) {
+                return LocalWirelessEndpoint(ip = station, kind = "wifi")
+            }
             val candidates = interfaces.filter { (rawName, rawIp) ->
                 val name = rawName.trim().lowercase()
                 val ip = rawIp.trim()
@@ -377,6 +389,20 @@ class WifiDirectController(
                 return LocalWirelessEndpoint(ip = ip, kind = "wifi")
             }
             return LocalWirelessEndpoint()
+        }
+
+        /** A unicast IPv4 a peer on the same Wi-Fi could reach (not loopback/link-local/CLAT). */
+        internal fun isUsableStationIpv4(ip: String): Boolean {
+            val parts = ip.trim().split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it < 0 || it > 255 }) return false
+            return when {
+                octets[0] == 0 || octets[0] == 127 || octets[0] >= 224 -> false
+                octets[0] == 169 && octets[1] == 254 -> false
+                octets[0] == 192 && octets[1] == 0 && octets[2] == 0 -> false // 464xlat CLAT
+                else -> true
+            }
         }
 
         private fun isPrivateIpv4(ip: String): Boolean {

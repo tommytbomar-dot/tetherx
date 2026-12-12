@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-12-11T23:37:54Z",
+  "primary": "PIXEL01",
+  "mode": "forward",
+  "rx_mbps": 155.889,
+  "tx_mbps": 0.0557,
+  "rtt_ms": 69.42,
+  "tun": {"available": true, "name": "tetherx0", "reason": "gateway active"},
+  "proxy": {"socks5_addr": "127.0.0.1:1080", "http_addr": "127.0.0.1:8080", "webui_addr": "127.0.0.1:17420", "socket_path": "/run/tetherx/tetherx.sock"},
+  "sessions": [
+    {"serial": "PIXEL01", "device_name": "Pixel 10 Pro XL", "transport": "adb", "mode": "forward", "connected": true, "rtt_ms": 69.42},
+    {"serial": "tx-galaxy", "device_name": "Galaxy S25 Ultra", "transport": "wifi", "mode": "forward", "connected": true, "rtt_ms": 41.2},
+    {"serial": "OLD02", "device_name": "", "transport": "aoa", "mode": "forward", "connected": false, "rtt_ms": 0}
+  ],
+  "bonding": true,
+  "bond_share": {"PIXEL01": 0.75, "tx-galaxy": 0.25},
+  "bond_health": {"PIXEL01": {"health": 1, "drops": 0}, "tx-galaxy": {"health": 0.4, "drops": 3}},
+  "phone_rates": {"PIXEL01": {"rx_mbps": 120.04, "tx_mbps": 0.04}, "tx-galaxy": {"rx_mbps": 35.85, "tx_mbps": 0.01}},
+  "warnings": [
+    {"id": "env.tetrd", "level": "crit", "title": "Tetrd is also running", "detail": "Two tethering apps fight over the phone.", "fix": "sudo systemctl disable --now tetrd", "since": "2026-12-11T23:00:00Z"},
+    {"id": "power.on_battery", "level": "info", "title": "Laptop on battery", "since": "2026-12-11T23:10:00Z"}
+  ],
+  "version": "1.2.0",
+  "power": {"on_battery": true, "battery_pct": 45, "inhibiting": true},
+  "hold_down": {"active": true, "seconds_left": 30},
+  "bond_mode": "speed",
+  "some_future_field": {"x": 1}
+}

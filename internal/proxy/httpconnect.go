@@ -43,6 +43,12 @@ func (h *HTTPConnect) SetManager(mgr *session.Manager) {
 	h.router.setManager(mgr)
 }
 
+// SetForwardDialer routes Internet connections through fn (e.g. Manager.DialForward,
+// which follows phone bonding) instead of the selector given at construction.
+func (h *HTTPConnect) SetForwardDialer(fn ForwardDialer) {
+	h.router.setForwardDialer(fn)
+}
+
 // SetSubnets overrides the Virtual LAN IPv4 and IPv6 subnets recognized by the proxy.
 func (h *HTTPConnect) SetSubnets(v4, v6 netip.Prefix) {
 	h.router.setSubnets(v4, v6)

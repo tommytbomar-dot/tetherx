@@ -36,9 +36,13 @@ data class ServiceState(
     val wirelessPassphrase: String = "",
     val wirelessHost: String = "",
     val wirelessPairCode: String = "",
+    /** Why no pairing code is shown (expired / locked); blank while a code is shown. */
+    val wirelessPairStatus: String = "",
     val wirelessLinkType: String = "",
     val wirelessPairingUri: String = "",
     val wirelessError: String? = null,
+    /** Laptop hotspot joiner status line (blank when not configured or bridge off). */
+    val laptopHotspotStatus: String = "",
     val wifiDirectHotspotEnabled: Boolean = false,
     val wifiDirectActive: Boolean = false,
     val wifiDirectSsid: String = "",

@@ -675,8 +675,10 @@ func TestStressOfflineHostDNSIsolation(t *testing.T) {
 	if got := hostAttempts.Load(); got != 0 {
 		t.Fatalf("expected 0 host DNS fallback attempts, got %d", got)
 	}
-	if udpDNSHits.Load() == 0 || streamDNSHits.Load() == 0 {
-		t.Fatalf("expected both UDP and TCP/DoT phone DNS responders exercised: udp=%d stream=%d", udpDNSHits.Load(), streamDNSHits.Load())
+	// Encrypted DoT outranks UDP; UDP only sees fallbacks after DoT failures, which
+	// request coalescing (identical in-flight queries share one lookup) now avoids.
+	if streamDNSHits.Load() == 0 {
+		t.Fatalf("expected TCP/DoT phone DNS responder exercised: udp=%d stream=%d", udpDNSHits.Load(), streamDNSHits.Load())
 	}
 
 	var cacheHits int

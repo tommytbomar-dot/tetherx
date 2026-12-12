@@ -1,5 +1,6 @@
 package dev.tetherx.app.service
 
+import dev.tetherx.app.proto.ResumeProto
 import dev.tetherx.app.proto.TxFrame
 import dev.tetherx.app.proto.TxProto
 import java.io.BufferedInputStream
@@ -35,6 +36,8 @@ interface SessionListener {
     fun onControl(payload: TxProto.ControlPayload) {}
     fun onStats(payload: TxProto.StatsPayload) {}
     fun onRttUpdated(rttMs: Double) {}
+    fun onTcpAck(streamId: Int, rxTotal: Long) {}
+    fun onResume(entries: List<ResumeProto.StreamState>, final: Boolean) {}
     fun onClosed(error: Throwable?) {}
 }
 
@@ -68,13 +71,39 @@ class SessionEngine(
     private val keepaliveIntervalMs: Long = DEFAULT_KEEPALIVE_INTERVAL_MS,
     private val deadTimeoutMs: Long = DEFAULT_DEAD_TIMEOUT_MS,
     private val clockNs: () -> Long = { System.nanoTime() },
+    /** Session resume: token of the parked session to reclaim (sent only if non-empty). */
+    private val resumeToken: String = "",
+    private val resumeWindowMs: Int = 0,
 ) : Closeable {
 
     companion object {
         const val DEFAULT_KEEPALIVE_INTERVAL_MS = 2_000L
         const val DEFAULT_DEAD_TIMEOUT_MS = 6_000L
+        /**
+         * Wireless (TLS over Wi-Fi) session: ping often, but ride out long silences. A weak,
+         * lossy link (heavy MAC retries) can stall for 10+ s and still recover; the laptop
+         * daemon uses the same ~30 s dead window for Wi-Fi. USB/ADB/AOA keep the defaults.
+         */
+        const val WIFI_KEEPALIVE_INTERVAL_MS = 3_000L
+        const val WIFI_DEAD_TIMEOUT_MS = 30_000L
+
+        /** (keepalive interval, dead timeout) in ms for [transportName]. */
+        fun timeoutsFor(transportName: String): Pair<Long, Long> =
+            if (transportName == "wifi") {
+                WIFI_KEEPALIVE_INTERVAL_MS to WIFI_DEAD_TIMEOUT_MS
+            } else {
+                DEFAULT_KEEPALIVE_INTERVAL_MS to DEFAULT_DEAD_TIMEOUT_MS
+            }
         private const val CTRL_QUEUE_CAP = 256
         private const val DATA_QUEUE_CAP = 1024
+        /**
+         * TCP bytes one stream may queue toward the laptop. Past it the stream's socket
+         * reader blocks (TCP backpressure on the cellular socket), leaving the shared queue
+         * to other flows; 128 KiB is ~10 ms on USB and still fills a slow Wi-Fi link.
+         */
+        internal const val STREAM_QUEUE_CAP_BYTES = 128L * 1024
+        /** Datagram frames one UDP flow may queue before its further datagrams drop. */
+        private const val FLOW_QUEUE_CAP_FRAMES = DATA_QUEUE_CAP / 4
         private const val MAX_BATCH_BYTES = 64 * 1024
         private const val MAX_BATCH_COUNT = 32
         private const val MAX_PENDING_PINGS = 64
@@ -84,7 +113,8 @@ class SessionEngine(
     private val notEmpty = queueLock.newCondition()
     private val notFull = queueLock.newCondition()
     private val ctrlQueue = ArrayDeque<TxFrame>()
-    private val dataQueue = ArrayDeque<TxFrame>()
+    /** Data lane: per-flow queues served by deficit round-robin (see [FairFrameScheduler]). */
+    private val dataQueue = FairFrameScheduler()
 
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -152,6 +182,8 @@ class SessionEngine(
                 capabilities = capabilities,
                 mode = initialMode,
                 userAgent = userAgent,
+                resumeToken = resumeToken,
+                resumeWindowMs = resumeWindowMs,
             ),
         )
         enqueueCtrlNonBlock(hello)
@@ -252,6 +284,7 @@ class SessionEngine(
             }
 
             TxProto.TYPE_TCP_OPEN -> {
+                queueLock.withLock { dataQueue.onStreamOpened(frame.streamId) }
                 listener.onTcpOpen(frame.streamId, TxProto.decodeTcpOpen(frame))
             }
 
@@ -289,6 +322,15 @@ class SessionEngine(
 
             TxProto.TYPE_STATS -> {
                 listener.onStats(TxProto.decodeStats(frame.payload))
+            }
+
+            ResumeProto.TYPE_TCP_ACK -> {
+                listener.onTcpAck(frame.streamId, ResumeProto.decodeTcpAck(frame.payload))
+            }
+
+            ResumeProto.TYPE_RESUME -> {
+                val (entries, final) = ResumeProto.decodeResume(frame.payload)
+                listener.onResume(entries, final)
             }
         }
     }
@@ -346,44 +388,38 @@ class SessionEngine(
         if (ctrlQueue.isNotEmpty()) {
             return ctrlQueue.removeFirst()
         }
-        if (dataQueue.isEmpty()) {
-            return null
-        }
+        val wasFull = dataQueue.size >= DATA_QUEUE_CAP
+        val first = dataQueue.poll() ?: return null
+        val key = FairFrameScheduler.flowKey(first)
+        var frame = first
 
-        val first = dataQueue.removeFirst()
-        if (dataQueue.size < DATA_QUEUE_CAP) {
-            notFull.signalAll()
-        }
-
-        // Coalesce queued unbatched IP_PACKET frames into one FLAG_BATCH frame.
+        // Coalesce the flow's queued unbatched IP_PACKET frames into one FLAG_BATCH frame.
         if (first.type == TxProto.TYPE_IP_PACKET &&
             (first.flags and TxProto.FLAG_BATCH) == 0 &&
-            first.payload.size <= MAX_BATCH_BYTES &&
-            dataQueue.isNotEmpty()
+            first.payload.size <= MAX_BATCH_BYTES
         ) {
             val pkts = ArrayList<ByteArray>(8)
             pkts.add(first.payload)
             var total = 2 + first.payload.size
-            while (pkts.size < MAX_BATCH_COUNT && dataQueue.isNotEmpty()) {
-                val next = dataQueue.first()
-                if (next.type != TxProto.TYPE_IP_PACKET ||
-                    (next.flags and TxProto.FLAG_BATCH) != 0 ||
-                    total + 2 + next.payload.size > MAX_BATCH_BYTES
-                ) {
-                    break
-                }
-                dataQueue.removeFirst()
+            while (pkts.size < MAX_BATCH_COUNT) {
+                val next = dataQueue.pollFlowIf(key) { next ->
+                    next.type == TxProto.TYPE_IP_PACKET &&
+                        (next.flags and TxProto.FLAG_BATCH) == 0 &&
+                        total + 2 + next.payload.size <= MAX_BATCH_BYTES
+                } ?: break
                 pkts.add(next.payload)
                 total += 2 + next.payload.size
             }
-            if (dataQueue.size < DATA_QUEUE_CAP) {
-                notFull.signalAll()
-            }
-            if (pkts.size > 1) {
-                return TxProto.encodeIpBatch(pkts)
-            }
+            if (pkts.size > 1) frame = TxProto.encodeIpBatch(pkts)
         }
-        return first
+        // Wake blocked producers only when a cap they wait on was crossed.
+        val streamLeft = dataQueue.queuedBytes(key)
+        val streamCrossed = first.type == TxProto.TYPE_TCP_DATA && streamLeft < STREAM_QUEUE_CAP_BYTES &&
+            streamLeft + TxProto.HEADER_SIZE + first.payload.size >= STREAM_QUEUE_CAP_BYTES
+        if ((wasFull && dataQueue.size < DATA_QUEUE_CAP) || streamCrossed) {
+            notFull.signalAll()
+        }
+        return frame
     }
 
     private fun keepaliveLoop() {
@@ -461,8 +497,26 @@ class SessionEngine(
     fun sendTcpWindow(streamId: Int, creditDelta: Long): Boolean =
         enqueueCtrlNonBlock(TxProto.encodeTcpWindow(streamId, creditDelta))
 
-    fun sendTcpClose(streamId: Int, closeFlags: Byte): Boolean =
-        enqueueCtrlNonBlock(TxProto.encodeTcpClose(streamId, closeFlags))
+    /**
+     * FIN queues behind the stream's data (the daemon treats FIN as EOF, so it must not
+     * overtake it); RST drops the stream's queued data and goes out on the control lane.
+     */
+    fun sendTcpClose(streamId: Int, closeFlags: Byte): Boolean {
+        val frame = TxProto.encodeTcpClose(streamId, closeFlags)
+        if ((closeFlags.toInt() and TxProto.TCP_CLOSE_RST.toInt()) != 0) {
+            queueLock.withLock {
+                if (dataQueue.purge(FairFrameScheduler.tcpKey(streamId)) > 0) notFull.signalAll()
+            }
+            return enqueueCtrlNonBlock(frame)
+        }
+        queueLock.withLock {
+            if (closed.get()) return false
+            // Never dropped for a full queue: a lost FIN would hang the stream.
+            dataQueue.add(frame)
+            notEmpty.signal()
+            return true
+        }
+    }
 
     fun sendUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload): Boolean =
         enqueueDataNonBlock(TxProto.encodeUdpDatagram(flowId, payload))
@@ -503,19 +557,24 @@ class SessionEngine(
     private fun enqueueDataNonBlock(frame: TxFrame): Boolean {
         queueLock.withLock {
             if (closed.get()) return false
-            if (dataQueue.size >= DATA_QUEUE_CAP) {
+            if (dataQueue.size >= DATA_QUEUE_CAP ||
+                dataQueue.queuedFrames(FairFrameScheduler.flowKey(frame)) >= FLOW_QUEUE_CAP_FRAMES
+            ) {
                 droppedPackets.incrementAndGet()
                 return false
             }
-            dataQueue.addLast(frame)
+            dataQueue.add(frame)
             notEmpty.signal()
             return true
         }
     }
 
     private fun enqueueDataBlocking(frame: TxFrame): Boolean {
+        val key = FairFrameScheduler.flowKey(frame)
         queueLock.withLock {
-            while (!closed.get() && dataQueue.size >= DATA_QUEUE_CAP) {
+            while (!closed.get() &&
+                (dataQueue.size >= DATA_QUEUE_CAP || dataQueue.queuedBytes(key) >= STREAM_QUEUE_CAP_BYTES)
+            ) {
                 try {
                     notFull.await()
                 } catch (_: InterruptedException) {
@@ -525,7 +584,7 @@ class SessionEngine(
                 }
             }
             if (closed.get()) return false
-            dataQueue.addLast(frame)
+            dataQueue.add(frame)
             notEmpty.signal()
             return true
         }

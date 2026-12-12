@@ -44,6 +44,9 @@ type closeWriter interface {
 type targetRouter struct {
 	mu       sync.RWMutex
 	selector func() *session.Session
+	// fwdDial, when set, opens Internet (non-LAN) connections instead of selector,
+	// so the daemon's main proxies follow phone bonding. Per-device proxies leave it nil.
+	fwdDial ForwardDialer
 	mgr      *session.Manager
 	dnsSrv   *dns.Server
 	subnetV4   netip.Prefix
@@ -83,6 +86,15 @@ func newTargetRouter(selector func() *session.Session, dnsSrv *dns.Server) *targ
 		subnetV6: defaultLANSubnetV6,
 		ipv6Mode: "auto",
 	}
+}
+
+// ForwardDialer opens a Forward Tether TCP stream to dst and reports which phone carries it.
+type ForwardDialer func(ctx context.Context, dst netip.AddrPort, timeout time.Duration) (net.Conn, *session.Session, error)
+
+func (r *targetRouter) setForwardDialer(fn ForwardDialer) {
+	r.mu.Lock()
+	r.fwdDial = fn
+	r.mu.Unlock()
 }
 
 func (r *targetRouter) setManager(mgr *session.Manager) {
@@ -211,6 +223,12 @@ func queryDNS(ctx context.Context, srv *dns.Server, host string, qtype uint16) (
 	return ips, false, nil
 }
 
+func (r *targetRouter) isLANAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	_, _, _, v4, v6, _ := r.snapshot()
+	return (v4.IsValid() && v4.Contains(ip)) || (v6.IsValid() && v6.Contains(ip))
+}
+
 func (r *targetRouter) selectSession(ip netip.Addr) (*session.Session, bool, error) {
 	ip = ip.Unmap()
 	selector, mgr, _, v4, v6, _ := r.snapshot()
@@ -246,8 +264,21 @@ func (r *targetRouter) dialTCP(ctx context.Context, host string, port uint16) (n
 		return nil, nil, netip.Addr{}, err
 	}
 
+	r.mu.RLock()
+	fwdDial := r.fwdDial
+	r.mu.RUnlock()
+	ctx = session.WithDestHost(ctx, host) // auto bonding keeps this site on one phone
+
 	var lastErr error
 	for _, ip := range ips {
+		if fwdDial != nil && !r.isLANAddr(ip) {
+			conn, sess, dialErr := fwdDial(ctx, netip.AddrPortFrom(ip.Unmap(), port), defaultDialTimeout)
+			if dialErr == nil {
+				return conn, sess, ip, nil
+			}
+			lastErr = dialErr
+			continue
+		}
 		sess, _, selErr := r.selectSession(ip)
 		if selErr != nil {
 			lastErr = selErr

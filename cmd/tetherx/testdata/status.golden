@@ -1,0 +1,20 @@
+Daemon:    1.2.0 via system socket /run/tetherx/tetherx.sock
+Primary:   Pixel 10 Pro XL (PIXEL01)
+Mode:      forward
+Traffic:   rx 155.89 Mbps  tx 0.06 Mbps  rtt 69.4 ms
+Bonding:   on (new connections spread across connected phones), mode speed
+Routing:   TUN tetherx0 (gateway active), SOCKS5 127.0.0.1:1080, HTTP 127.0.0.1:8080
+Web UI:    http://127.0.0.1:17420
+Power:     on battery, battery 45%, inhibiting sleep
+Hold-down: active, 30s left
+
+  PHONE             SERIAL     LINK  STATE  RTT    RX/TX MBPS  HEALTH             SHARE
+* Pixel 10 Pro XL   PIXEL01    ADB   up     69 ms  120.0/0.0   100%               75%
+  Galaxy S25 Ultra  tx-galaxy  WIFI  up     41 ms  35.9/0.0    40% (3 drops/10m)  25%
+  -                 OLD02      AOA   down   -      -           -                  -
+  (* = primary)
+
+Warnings (2):
+  CRIT  Tetrd is also running - Two tethering apps fight over the phone.
+        fix: sudo systemctl disable --now tetrd
+  INFO  Laptop on battery

@@ -74,6 +74,15 @@ type Options struct {
 	KeepaliveInterval time.Duration
 	DeadTimeout       time.Duration
 	HandshakeTimeout  time.Duration
+	// Resume and ResumeVault configure session resume (docs/session-resume.md). The
+	// vault is shared by all sessions of a daemon (see resume_session.go).
+	Resume      ResumeConfig
+	ResumeVault *ResumeVault
+
+	// resumeClient makes this Session play the phone's role in resume (present
+	// resumeClientToken in HELLO, learn the outcome from HELLO_ACK). Tests only.
+	resumeClient      bool
+	resumeClientToken string
 }
 
 // Snapshot captures a point-in-time telemetry view of a Session.
@@ -111,29 +120,34 @@ type Session struct {
 	ctrlCh chan proto.Frame
 	udpCh  chan proto.Frame
 	dataCh chan proto.Frame
+	// sched queues TCP stream frames (DATA + FIN) per stream, served fairly (sched.go).
+	sched *streamSched
 
 	readyCh chan struct{}
 	doneCh  chan struct{}
 
-	mu           sync.RWMutex
-	started      bool
-	connected    bool
-	closed       bool
-	stopErr      error
-	mode              string
-	pendingModeTarget string
-	deviceID          string
-	deviceName    string
-	capabilities  []string
-	status        string
-	peerUserAgent string
-	ipv4          netip.Addr
-	ipv6         netip.Addr
-	mtu          int
+	mu                   sync.RWMutex
+	started              bool
+	connected            bool
+	closed               bool
+	stopErr              error
+	mode                 string
+	pendingModeTarget    string
+	deviceID             string
+	deviceName           string
+	capabilities         []string
+	status               string
+	peerUserAgent        string
+	ipv4                 netip.Addr
+	ipv6                 netip.Addr
+	mtu                  int
 	rtt                  time.Duration
+	minRTT               time.Duration   // lowest PONG RTT seen (sizes receive credit)
+	rxRate               rxRateEstimator // TCP_DATA receive rate (sizes receive credit)
 	lastPong             time.Time
 	lastActivityUnixNano atomic.Int64
 	peerStats            *proto.StatsPayload
+	peerStatsHook        func(name string, st proto.StatsPayload) // signal coach (manager)
 
 	inboundIPHandler func([]byte)
 	udpHandler       func(flowID uint16, pkt proto.UDPDatagramPayload)
@@ -164,6 +178,8 @@ type Session struct {
 	winPending map[uint16]*tcpStream
 	winNotify  chan struct{}
 
+	res sessionResume
+
 	rxBytes        atomic.Uint64
 	txBytes        atomic.Uint64
 	rxFrames       atomic.Uint64
@@ -177,8 +193,9 @@ type udpFlowKey struct {
 }
 
 type openWaiter struct {
-	dst netip.AddrPort
-	ch  chan openAckResult
+	dst   netip.AddrPort
+	ch    chan openAckResult
+	rxWin uint32 // receive window advertised in TCP_OPEN
 }
 
 type openAckResult struct {
@@ -237,6 +254,7 @@ func New(link transport.Link, cfg Options) *Session {
 		ctrlCh:          make(chan proto.Frame, ctrlQueueSize),
 		udpCh:           make(chan proto.Frame, udpQueueSize),
 		dataCh:          make(chan proto.Frame, dataQueueSize),
+		sched:           newStreamSched(sendQueueBytes),
 		readyCh:         make(chan struct{}),
 		doneCh:          make(chan struct{}),
 		mode:            cfg.Mode,
@@ -391,6 +409,7 @@ func (s *Session) Start(ctx context.Context) error {
 	s.connected = true
 	s.mu.Unlock()
 	s.lastActivityUnixNano.Store(time.Now().UnixNano())
+	s.startResumeExchange(ctx)
 	close(s.readyCh)
 
 	wg.Add(1)
@@ -443,11 +462,17 @@ func (s *Session) shutdown(err error) {
 	s.onCloseCallbacks = nil
 	s.mu.Unlock()
 
+	// Parking happens before doneCh closes, so a stream blocked on doneCh always
+	// sees its parked state when it wakes.
+	parked := s.parkForResume(termErr)
 	close(s.doneCh)
 	if s.link != nil {
 		_ = s.link.Close()
 	}
 	s.failWaitersAndStreams(termErr)
+	if parked != nil {
+		s.vaultParked(parked)
+	}
 	for _, fn := range callbacks {
 		fn()
 	}
@@ -512,7 +537,7 @@ func (s *Session) performHandshake(ctx context.Context) error {
 	}
 	s.mu.RUnlock()
 
-	frame, err := proto.EncodeHello(proto.TypeHello, hello)
+	frame, err := s.resumeHelloFrame(hello)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrHandshakeFailed, err)
 	}
@@ -553,7 +578,12 @@ func (s *Session) performHandshake(ctx context.Context) error {
 				return fmt.Errorf("%w: unsupported peer version %d", ErrHandshakeFailed, peerHello.Version)
 			}
 			s.applyPeerHello(peerHello)
-			ackFrame, err := proto.EncodeHello(proto.TypeHelloAck, s.buildHelloAck())
+			var ackFrame proto.Frame
+			if rh, ok := s.resumeOnPeerHello(peerHello, f.Payload); ok {
+				ackFrame, err = proto.EncodeHelloWithResume(proto.TypeHelloAck, s.buildHelloAck(), rh)
+			} else {
+				ackFrame, err = proto.EncodeHello(proto.TypeHelloAck, s.buildHelloAck())
+			}
 			if err != nil {
 				return fmt.Errorf("%w: encode hello ack: %v", ErrHandshakeFailed, err)
 			}
@@ -572,7 +602,12 @@ func (s *Session) performHandshake(ctx context.Context) error {
 				return fmt.Errorf("%w: peer rejected (%s %s)", ErrHandshakeFailed, ack.Status, ack.Error)
 			}
 			s.applyPeerHello(ack)
+			s.resumeOnHelloAck(ack, f.Payload)
 			return nil
+		case proto.TypeResume:
+			s.res.mu.Lock()
+			s.res.early = append(s.res.early, f)
+			s.res.mu.Unlock()
 		case proto.TypePing:
 			ts, err := proto.DecodePing(f.Payload)
 			if err == nil {
@@ -628,6 +663,11 @@ func (s *Session) buildHelloAck() proto.HelloPayload {
 		DNS:          slices.Clone(s.opts.DNS),
 		Status:       "ok",
 	}
+	// The ack echoes the peer's capabilities; never echo "resume" back unless this side
+	// negotiated it, or a new phone would believe the daemon supports it.
+	if !s.resumeActive() || s.opts.resumeClient {
+		ack.Capabilities = slices.DeleteFunc(ack.Capabilities, func(c string) bool { return c == proto.CapResume })
+	}
 	if s.ipv4.IsValid() {
 		ack.IPv4 = s.ipv4.String()
 	}
@@ -660,8 +700,17 @@ func (s *Session) writerLoop() {
 		}
 		return nil
 	}
+	// takeData pulls one IP/ICMP frame (coalescing queued IP packets).
+	takeData := func(f proto.Frame) proto.Frame {
+		if f.Type == proto.TypeIPPacket && f.Flags&proto.FlagBatch == 0 {
+			f = s.coalesceIPPackets(bw, &buf, f)
+		}
+		return f
+	}
+	preferIP := false
 	for {
 		var f proto.Frame
+		have, urgent := false, false
 		select {
 		case <-s.doneCh:
 			return
@@ -670,43 +719,72 @@ func (s *Session) writerLoop() {
 				s.shutdown(err)
 				return
 			}
+			if err := flushIfDirty(); err != nil {
+				s.shutdown(err)
+				return
+			}
 			continue
 		case f = <-s.ctrlCh:
+			have, urgent = true, true
 		default:
+		}
+		if !have {
+			select {
+			case f = <-s.udpCh:
+				have, urgent = true, true
+			default:
+			}
+		}
+		if !have && s.sched.hasPriority() {
+			f, urgent, have = s.sched.dequeue(s.otherPending())
+		}
+		if !have {
+			// Bulk: alternate between the IP/ICMP queue and the stream DRR.
+			if preferIP {
+				select {
+				case f = <-s.dataCh:
+					f, have = takeData(f), true
+				default:
+				}
+			}
+			if !have {
+				f, urgent, have = s.sched.dequeue(s.otherPending())
+			}
+			if !have && !preferIP {
+				select {
+				case f = <-s.dataCh:
+					f, have = takeData(f), true
+				default:
+				}
+			}
+			preferIP = !preferIP
+		}
+		if !have {
+			if err := flushIfDirty(); err != nil {
+				s.shutdown(err)
+				return
+			}
 			select {
 			case <-s.doneCh:
 				return
-			case f = <-s.udpCh:
-			default:
-				select {
-				case <-s.doneCh:
+			case <-s.winNotify:
+				if err := s.flushPendingWindows(bw, &buf); err != nil {
+					s.shutdown(err)
 					return
-				case f = <-s.dataCh:
-					if f.Type == proto.TypeIPPacket && f.Flags&proto.FlagBatch == 0 {
-						f = s.coalesceIPPackets(bw, &buf, f)
-					}
-				default:
-					if err := flushIfDirty(); err != nil {
-						s.shutdown(err)
-						return
-					}
-					select {
-					case <-s.doneCh:
-						return
-					case <-s.winNotify:
-						if err := s.flushPendingWindows(bw, &buf); err != nil {
-							s.shutdown(err)
-							return
-						}
-						continue
-					case f = <-s.ctrlCh:
-					case f = <-s.udpCh:
-					case f = <-s.dataCh:
-						if f.Type == proto.TypeIPPacket && f.Flags&proto.FlagBatch == 0 {
-							f = s.coalesceIPPackets(bw, &buf, f)
-						}
-					}
 				}
+				if err := flushIfDirty(); err != nil {
+					s.shutdown(err)
+					return
+				}
+				continue
+			case <-s.sched.ready:
+				continue
+			case f = <-s.ctrlCh:
+				urgent = true
+			case f = <-s.udpCh:
+				urgent = true
+			case f = <-s.dataCh:
+				f = takeData(f)
 			}
 		}
 
@@ -714,13 +792,35 @@ func (s *Session) writerLoop() {
 			s.shutdown(err)
 			return
 		}
-		if bw.Buffered() >= 192*1024 {
+		if urgent || bw.Buffered() >= writerFlushBytes {
 			if err := bw.Flush(); err != nil {
 				s.shutdown(err)
 				return
 			}
 		}
 	}
+}
+
+// otherPending reports whether non-stream frames are waiting behind the scheduler.
+func (s *Session) otherPending() bool {
+	return len(s.ctrlCh) > 0 || len(s.udpCh) > 0 || len(s.dataCh) > 0
+}
+
+// enqueueStream queues a TCP_DATA or stream FIN frame on the fair scheduler,
+// waiting (with ctxFn's context) while the per-link byte budget is used up.
+func (s *Session) enqueueStream(ctxFn func() context.Context, f proto.Frame) error {
+	select {
+	case <-s.doneCh:
+		return s.closeErr()
+	default:
+	}
+	if err := s.sched.enqueue(ctxFn, s.doneCh, f); err != nil {
+		if errors.Is(err, ErrSessionClosed) {
+			return s.closeErr()
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Session) queueWindowAck(st *tcpStream, delta uint32) {
@@ -758,6 +858,15 @@ func (s *Session) flushPendingWindows(w io.Writer, buf *bytes.Buffer) error {
 		delta := st.pendingAck.Swap(0)
 		if delta == 0 || st.isReadClosed() {
 			continue
+		}
+		if st.sess() != s {
+			// Stream moved to a resumed session; that session issues the credit.
+			st.pendingAck.Add(delta)
+			continue
+		}
+		if st.rs != nil {
+			// Counted as issued even if the write fails: RESUME restores lost credit.
+			st.rs.onCreditIssued(delta)
 		}
 		if err := s.writeSingleFrame(w, buf, proto.EncodeTCPWindow(st.id, delta)); err != nil {
 			return err
@@ -850,15 +959,11 @@ func (s *Session) keepaliveLoop() {
 	pingTicker := time.NewTicker(s.opts.KeepaliveInterval)
 	defer pingTicker.Stop()
 
-	checkInterval := s.opts.DeadTimeout / 3
-	if checkInterval < 5*time.Millisecond {
-		checkInterval = 5 * time.Millisecond
-	}
-	if checkInterval > 500*time.Millisecond {
-		checkInterval = 500 * time.Millisecond
-	}
-	watchTicker := time.NewTicker(checkInterval)
-	defer watchTicker.Stop()
+	// The dead-link watchdog is one timer armed for the moment the link would go
+	// dead (last activity + DeadTimeout) instead of a 500 ms poll: same detection
+	// time, ~12x fewer wakeups per session on an idle link.
+	watch := time.NewTimer(s.deadWatchDelay())
+	defer watch.Stop()
 
 	for {
 		select {
@@ -868,14 +973,26 @@ func (s *Session) keepaliveLoop() {
 			ts := uint64(time.Since(s.startTime).Nanoseconds()) + 1
 			s.recordPingSent(ts)
 			_ = s.enqueueCtrlNonBlock(proto.EncodePing(proto.TypePing, ts))
-		case <-watchTicker.C:
-			lastNano := s.lastActivityUnixNano.Load()
-			if time.Since(time.Unix(0, lastNano)) >= s.opts.DeadTimeout {
+			s.sendResumeAcks()
+		case <-watch.C:
+			d := s.deadWatchDelay()
+			if d <= 0 {
 				s.shutdown(ErrDeadLink)
 				return
 			}
+			watch.Reset(d)
 		}
 	}
+}
+
+// deadWatchDelay returns how long until the link counts as dead (<= 0: already dead).
+func (s *Session) deadWatchDelay() time.Duration {
+	lastNano := s.lastActivityUnixNano.Load()
+	d := s.opts.DeadTimeout - time.Since(time.Unix(0, lastNano))
+	if d > 0 && d < 5*time.Millisecond {
+		d = 5 * time.Millisecond
+	}
+	return d
 }
 
 func (s *Session) recordPingSent(ts uint64) {
@@ -927,6 +1044,7 @@ func (s *Session) dispatchFrame(f proto.Frame) {
 			s.lastPong = now
 			if ok {
 				s.rtt = now.Sub(sentAt)
+				s.noteRTTLocked(s.rtt)
 			}
 			s.mu.Unlock()
 		}
@@ -964,6 +1082,7 @@ func (s *Session) dispatchFrame(f proto.Frame) {
 				initWin = proto.InitialWindow
 			}
 			st = newTCPStream(s, f.StreamID, waiter.dst, initWin)
+			st.setRecvWindow(waiter.rxWin)
 			s.streams[f.StreamID] = st
 		}
 		s.streamsMu.Unlock()
@@ -978,6 +1097,7 @@ func (s *Session) dispatchFrame(f proto.Frame) {
 		s.streamsMu.Lock()
 		st := s.streams[f.StreamID]
 		s.streamsMu.Unlock()
+		s.rxRate.add(time.Now(), len(f.Payload))
 		if st != nil {
 			st.pushRX(f.Payload)
 		} else if f.StreamID != 0 {
@@ -994,6 +1114,19 @@ func (s *Session) dispatchFrame(f proto.Frame) {
 		if st != nil {
 			st.addSendCredits(delta)
 		}
+	case proto.TypeTCPAck:
+		rx, err := proto.DecodeTCPAck(f.Payload)
+		if err != nil {
+			return
+		}
+		s.streamsMu.Lock()
+		st := s.streams[f.StreamID]
+		s.streamsMu.Unlock()
+		if st != nil && st.rs != nil {
+			st.rs.onAck(rx)
+		}
+	case proto.TypeResume:
+		s.handleResumeFrame(f)
 	case proto.TypeTCPClose:
 		flags, err := proto.DecodeTCPClose(f.Payload)
 		if err != nil {
@@ -1072,8 +1205,19 @@ func (s *Session) dispatchFrame(f proto.Frame) {
 		}
 		s.mu.Lock()
 		s.peerStats = &st
+		hook, name := s.peerStatsHook, s.deviceName
 		s.mu.Unlock()
+		if hook != nil {
+			hook(name, st)
+		}
 	}
+}
+
+// setPeerStatsHook registers fn to receive each peer_stats report as it arrives.
+func (s *Session) setPeerStatsHook(fn func(name string, st proto.StatsPayload)) {
+	s.mu.Lock()
+	s.peerStatsHook = fn
+	s.mu.Unlock()
 }
 
 func (s *Session) handleIncomingTCPOpen(f proto.Frame) {
@@ -1096,6 +1240,8 @@ func (s *Session) handleIncomingTCPOpen(f proto.Frame) {
 	}
 	dst := netip.AddrPortFrom(req.DstIP, req.DstPort)
 	st := newTCPStream(s, f.StreamID, dst, initWin)
+	rxWin := s.openRecvWindow()
+	st.setRecvWindow(rxWin)
 
 	s.streamsMu.Lock()
 	if s.IsClosed() {
@@ -1112,7 +1258,7 @@ func (s *Session) handleIncomingTCPOpen(f proto.Frame) {
 
 	ack := proto.EncodeTCPOpenAck(f.StreamID, proto.TCPOpenAckPayload{
 		StatusCode:    0,
-		InitialWindow: proto.DefaultStreamWindow,
+		InitialWindow: rxWin,
 	})
 	_ = s.enqueueCtrlNonBlock(ack)
 
@@ -1143,7 +1289,8 @@ func (s *Session) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, er
 		return nil, err
 	}
 	waitCh := make(chan openAckResult, 1)
-	s.openWaiters[streamID] = openWaiter{dst: dst, ch: waitCh}
+	rxWin := s.openRecvWindow()
+	s.openWaiters[streamID] = openWaiter{dst: dst, ch: waitCh, rxWin: rxWin}
 	s.streamsMu.Unlock()
 
 	cleanupWaiter := func() {
@@ -1164,7 +1311,7 @@ func (s *Session) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, er
 	openFrame, err := proto.EncodeTCPOpen(streamID, proto.TCPOpenPayload{
 		DstIP:         dst.Addr().Unmap(),
 		DstPort:       dst.Port(),
-		InitialWindow: proto.DefaultStreamWindow,
+		InitialWindow: rxWin,
 	})
 	if err != nil {
 		cleanupWaiter()
@@ -1598,22 +1745,42 @@ func (s *Session) removeStream(id uint16) {
 	s.streamsMu.Lock()
 	delete(s.streams, id)
 	s.streamsMu.Unlock()
+	s.sched.forget(id)
 }
 
 type tcpStream struct {
-	session *Session
-	id      uint16
-	remote  netip.AddrPort
+	// sessp is the Session currently carrying the stream. Session resume swaps it
+	// (under sendMu) when a parked stream is adopted by a new Session.
+	sessp  atomic.Pointer[Session]
+	id     uint16
+	remote netip.AddrPort
+
+	// rs is the resume accounting (nil unless resume was negotiated for the session
+	// that created the stream). sendMu orders data enqueue + replay recording against
+	// a session swap and the resume retransmit.
+	rs     *resumeStream
+	sendMu sync.Mutex
+	// parkMu guards parkCh: non-nil (and open) while the stream is parked waiting
+	// for a resumed session; closed and cleared by unpark.
+	parkMu  sync.Mutex
+	parkCh  chan struct{}
+	closed  atomic.Bool   // Close was called (never resumed)
+	ackSent atomic.Uint64 // last TCP_ACK value sent (resume only)
 
 	sendWin *proto.CreditWindow
 
-	rxMu        sync.Mutex
-	rxBuf       []byte
-	rxNotify    chan struct{}
-	rxEOF       bool
-	rxErr       error
-	consumedAck uint32
-	pendingAck  atomic.Uint32
+	rxMu     sync.Mutex
+	rxBuf    []byte
+	rxOff    int // bytes of rxBuf already consumed by Read
+	rxNotify chan struct{}
+	rxEOF    bool
+	rxErr    error
+	// rxGranted is the credit granted to the peer (initial window + TCP_WINDOW
+	// deltas queued); rxConsumed counts bytes Read consumed. See recvwin.go.
+	rxGranted  uint64
+	rxConsumed uint64
+	rxWinCap   uint32 // upper bound on the credit window (resume: the initial window)
+	pendingAck atomic.Uint32
 
 	writeMu     sync.Mutex
 	writeClosed bool
@@ -1629,8 +1796,7 @@ type tcpStream struct {
 }
 
 func newTCPStream(s *Session, id uint16, remote netip.AddrPort, peerInitialWin uint32) *tcpStream {
-	return &tcpStream{
-		session:       s,
+	st := &tcpStream{
 		id:            id,
 		remote:        remote,
 		sendWin:       proto.NewCreditWindow(peerInitialWin),
@@ -1639,6 +1805,50 @@ func newTCPStream(s *Session, id uint16, remote netip.AddrPort, peerInitialWin u
 		readCancelCh:  make(chan struct{}),
 		writeCancelCh: make(chan struct{}),
 	}
+	st.sessp.Store(s)
+	if s.resumeActive() {
+		st.rs = newResumeStream(id, 0)
+		st.rs.owner = st
+	}
+	return st
+}
+
+// sess returns the Session currently carrying the stream.
+func (st *tcpStream) sess() *Session { return st.sessp.Load() }
+
+// parkChan returns a channel closed when the stream leaves the parked state, or nil if
+// the stream is not parked.
+func (st *tcpStream) parkChan() <-chan struct{} {
+	st.parkMu.Lock()
+	defer st.parkMu.Unlock()
+	if st.parkCh == nil {
+		return nil
+	}
+	return st.parkCh
+}
+
+func (st *tcpStream) isParked() bool { return st.parkChan() != nil }
+
+// park marks the stream as waiting for a resumed session (Read/Write block). A
+// re-park replaces the channel so a stale resume cannot unpark it (unparkIf).
+func (st *tcpStream) park() {
+	st.parkMu.Lock()
+	old := st.parkCh
+	st.parkCh = make(chan struct{})
+	st.parkMu.Unlock()
+	if old != nil {
+		close(old)
+	}
+}
+
+// unpark wakes Read/Write waiters (after a successful resume or a reset).
+func (st *tcpStream) unpark() {
+	st.parkMu.Lock()
+	if st.parkCh != nil {
+		close(st.parkCh)
+		st.parkCh = nil
+	}
+	st.parkMu.Unlock()
 }
 
 func (st *tcpStream) pushRX(data []byte) {
@@ -1650,21 +1860,36 @@ func (st *tcpStream) pushRX(data []byte) {
 		st.rxMu.Unlock()
 		return
 	}
-	if len(st.rxBuf)+len(data) > 2*int(proto.DefaultStreamWindow) {
+	if len(st.rxBuf)-st.rxOff+len(data) > 2*int(proto.DefaultStreamWindow) {
 		st.rxErr = ErrStreamClosed
 		close(st.rxNotify)
 		st.rxNotify = make(chan struct{})
 		st.rxMu.Unlock()
-		_ = st.session.enqueueCtrlNonBlock(proto.EncodeTCPClose(st.id, proto.TCPCloseRST))
+		_ = st.sess().enqueueCtrlNonBlock(proto.EncodeTCPClose(st.id, proto.TCPCloseRST))
 		return
+	}
+	if st.rxOff > 0 && cap(st.rxBuf)-len(st.rxBuf) < len(data) {
+		// Compact only when out of room: amortized instead of per-Read shifting.
+		m := copy(st.rxBuf, st.rxBuf[st.rxOff:])
+		st.rxBuf = st.rxBuf[:m]
+		st.rxOff = 0
 	}
 	st.rxBuf = append(st.rxBuf, data...)
 	close(st.rxNotify)
 	st.rxNotify = make(chan struct{})
 	st.rxMu.Unlock()
+	if st.rs != nil {
+		total := st.rs.onReceive(len(data))
+		if total-st.ackSent.Load() >= resumeAckEvery {
+			st.sendTCPAck(total)
+		}
+	}
 }
 
 func (st *tcpStream) addSendCredits(delta uint32) {
+	if st.rs != nil {
+		st.rs.onCreditReceived(delta)
+	}
 	st.sendWin.Add(delta)
 }
 
@@ -1680,10 +1905,15 @@ func (st *tcpStream) handleRemoteClose(flags uint8) {
 		st.rxMu.Unlock()
 
 		st.closeWriteSide(io.ErrUnexpectedEOF)
-		st.session.removeStream(st.id)
+		st.sess().removeStream(st.id)
 		return
 	}
 
+	if st.rs != nil {
+		st.rs.mu.Lock()
+		st.rs.finReceived = true
+		st.rs.mu.Unlock()
+	}
 	st.rxMu.Lock()
 	st.rxEOF = true
 	close(st.rxNotify)
@@ -1704,6 +1934,7 @@ func (st *tcpStream) forceClose(err error) {
 	st.rxMu.Unlock()
 
 	st.closeWriteSide(err)
+	st.unpark()
 }
 
 func (st *tcpStream) closeWriteSide(err error) {
@@ -1736,24 +1967,22 @@ func (st *tcpStream) Read(p []byte) (int, error) {
 		}
 
 		st.rxMu.Lock()
-		if len(st.rxBuf) > 0 {
-			n := copy(p, st.rxBuf)
-			if n == len(st.rxBuf) {
+		if len(st.rxBuf) > st.rxOff {
+			n := copy(p, st.rxBuf[st.rxOff:])
+			st.rxOff += n
+			if st.rxOff == len(st.rxBuf) {
 				st.rxBuf = st.rxBuf[:0]
-			} else {
-				copy(st.rxBuf, st.rxBuf[n:])
-				st.rxBuf = st.rxBuf[:len(st.rxBuf)-n]
+				st.rxOff = 0
 			}
-			st.consumedAck += uint32(n)
+			st.rxConsumed += uint64(n)
 			var sendAck uint32
-			if !st.rxEOF && st.rxErr == nil && (st.consumedAck >= ackThreshold || (len(st.rxBuf) == 0 && st.consumedAck >= minDrainAck)) {
-				sendAck = st.consumedAck
-				st.consumedAck = 0
+			if !st.rxEOF && st.rxErr == nil {
+				sendAck = st.creditOwedLocked(len(st.rxBuf) == st.rxOff)
 			}
 			st.rxMu.Unlock()
 
 			if sendAck > 0 {
-				st.session.queueWindowAck(st, sendAck)
+				st.sess().queueWindowAck(st, sendAck)
 			}
 			return n, nil
 		}
@@ -1769,11 +1998,25 @@ func (st *tcpStream) Read(p []byte) (int, error) {
 		notify := st.rxNotify
 		st.rxMu.Unlock()
 
+		sess := st.sess()
 		select {
 		case <-deadline:
 			return 0, st.timeoutOpErr("read")
-		case <-st.session.doneCh:
-			return 0, st.session.closeErr()
+		case <-sess.doneCh:
+			// A parked stream waits for its resumed session instead of failing.
+			if pc := st.parkChan(); pc != nil {
+				select {
+				case <-deadline:
+					return 0, st.timeoutOpErr("read")
+				case <-pc:
+				case <-notify:
+				}
+				continue
+			}
+			if st.sess() != sess {
+				continue
+			}
+			return 0, sess.closeErr()
 		case <-notify:
 		}
 	}
@@ -1790,8 +2033,43 @@ func (st *tcpStream) Write(p []byte) (int, error) {
 	default:
 	}
 
-	ctx, cancel := st.writeWaitContext(deadline)
-	defer cancel()
+	// The wait context costs a goroutine; only build it if a send would block. It is
+	// tied to one Session (rebuilt if a resume swaps the session).
+	var ctx context.Context
+	var cancel context.CancelFunc
+	var ctxSess *Session
+	defer func() {
+		if cancel != nil {
+			cancel()
+		}
+	}()
+	waitCtx := func(sess *Session) context.Context {
+		if ctx == nil || ctxSess != sess {
+			if cancel != nil {
+				cancel()
+			}
+			ctx, cancel = st.writeWaitContext(sess, deadline)
+			ctxSess = sess
+		}
+		return ctx
+	}
+	// waitParked blocks while the stream is parked. It reports false if the
+	// deadline fired or the write side closed while waiting.
+	waitParked := func() error {
+		for {
+			pc := st.parkChan()
+			if pc == nil {
+				return nil
+			}
+			select {
+			case <-deadline:
+				return st.timeoutOpErr("write")
+			case <-st.writeDone:
+				return ErrStreamClosed
+			case <-pc:
+			}
+		}
+	}
 
 	total := 0
 	for len(p) > 0 {
@@ -1807,21 +2085,32 @@ func (st *tcpStream) Write(p []byte) (int, error) {
 		if wClosed {
 			return total, ErrStreamClosed
 		}
+		if err := waitParked(); err != nil {
+			return total, err
+		}
+		sess := st.sess()
 
 		maxLen := uint32(len(p))
 		if maxLen > maxTCPChunk {
 			maxLen = maxTCPChunk
 		}
 
-		granted, err := st.sendWin.AcquireUpTo(ctx, maxLen)
+		granted, ok := st.sendWin.TryAcquireUpTo(maxLen)
+		var err error
+		if !ok {
+			granted, err = st.sendWin.AcquireUpTo(waitCtx(sess), maxLen)
+		}
 		if err != nil {
 			select {
 			case <-deadline:
 				return total, st.timeoutOpErr("write")
 			default:
 			}
-			if st.session.IsClosed() {
-				return total, st.session.closeErr()
+			if sess.IsClosed() {
+				if st.isParked() || st.sess() != sess {
+					continue // resume pending: retry on the next session
+				}
+				return total, sess.closeErr()
 			}
 			return total, ErrStreamClosed
 		}
@@ -1835,13 +2124,36 @@ func (st *tcpStream) Write(p []byte) (int, error) {
 			StreamID: st.id,
 			Payload:  payload,
 		}
-		if err := st.session.enqueueData(ctx, frame); err != nil {
+		// Enqueue then record, under the send lock: a cancelled enqueue never enters
+		// the replay buffer, and a resume swap never interleaves with a chunk.
+		for {
+			if err := waitParked(); err != nil {
+				return total, err
+			}
+			st.sendMu.Lock()
+			if st.isParked() {
+				st.sendMu.Unlock()
+				continue
+			}
+			cur := st.sess()
+			qerr := cur.enqueueStream(func() context.Context { return waitCtx(cur) }, frame)
+			if qerr == nil {
+				if st.rs != nil {
+					_, _ = st.rs.onSend(payload)
+				}
+				st.sendMu.Unlock()
+				break
+			}
+			st.sendMu.Unlock()
 			select {
 			case <-deadline:
 				return total, st.timeoutOpErr("write")
 			default:
 			}
-			return total, err
+			if cur.IsClosed() && (st.isParked() || st.sess() != cur) {
+				continue // session died mid-write: retry this chunk after resume
+			}
+			return total, qerr
 		}
 
 		total += chunkLen
@@ -1850,7 +2162,7 @@ func (st *tcpStream) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-func (st *tcpStream) writeWaitContext(deadline <-chan struct{}) (context.Context, context.CancelFunc) {
+func (st *tcpStream) writeWaitContext(sess *Session, deadline <-chan struct{}) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
@@ -1859,7 +2171,7 @@ func (st *tcpStream) writeWaitContext(deadline <-chan struct{}) (context.Context
 			cancel()
 		case <-st.writeDone:
 			cancel()
-		case <-st.session.doneCh:
+		case <-sess.doneCh:
 			cancel()
 		}
 	}()
@@ -1879,11 +2191,25 @@ func (st *tcpStream) CloseWrite() error {
 	st.sendWin.Close()
 	if !alreadyClosed {
 		finFrame := proto.EncodeTCPClose(st.id, proto.TCPCloseFIN)
-		ctx, cancel := context.WithTimeout(context.Background(), st.session.opts.HandshakeTimeout)
-		err := st.session.enqueueData(ctx, finFrame)
+		// Under the send lock so FIN stays behind data and any resume retransmit.
+		// finSent is recorded first: if this enqueue is lost, resume resends FIN.
+		st.sendMu.Lock()
+		if st.rs != nil {
+			st.rs.mu.Lock()
+			st.rs.finSent = true
+			st.rs.mu.Unlock()
+		}
+		sess := st.sess()
+		if st.isParked() {
+			st.sendMu.Unlock()
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), sess.opts.HandshakeTimeout)
+		err := sess.enqueueStream(func() context.Context { return ctx }, finFrame)
 		cancel()
-		if err != nil && !st.session.IsClosed() {
-			_ = st.session.enqueueCtrlNonBlock(finFrame)
+		st.sendMu.Unlock()
+		if err != nil && !sess.IsClosed() {
+			_ = sess.enqueueCtrlNonBlock(finFrame)
 		}
 	}
 	return nil
@@ -1892,16 +2218,17 @@ func (st *tcpStream) CloseWrite() error {
 // Close terminates both directions of the stream and removes it from the session.
 func (st *tcpStream) Close() error {
 	st.closeOnce.Do(func() {
+		st.closed.Store(true)
 		st.rxMu.Lock()
 		if st.rxErr == nil {
 			st.rxErr = net.ErrClosed
 		}
-		needRST := !st.rxEOF || len(st.rxBuf) > 0
+		needRST := !st.rxEOF || len(st.rxBuf) > st.rxOff
 		close(st.rxNotify)
 		st.rxNotify = make(chan struct{})
 		st.rxMu.Unlock()
 
-		st.session.removeStream(st.id)
+		st.sess().removeStream(st.id)
 
 		if needRST {
 			st.writeMu.Lock()
@@ -1912,7 +2239,7 @@ func (st *tcpStream) Close() error {
 			}
 			st.writeMu.Unlock()
 			st.sendWin.Close()
-			_ = st.session.enqueueCtrlNonBlock(proto.EncodeTCPClose(st.id, proto.TCPCloseRST))
+			_ = st.sess().enqueueCtrlNonBlock(proto.EncodeTCPClose(st.id, proto.TCPCloseRST))
 			return
 		}
 		_ = st.CloseWrite()

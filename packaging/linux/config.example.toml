@@ -1,0 +1,95 @@
+# TetherX configuration: every key with its default value.
+#
+# System daemon: /etc/tetherx/config.toml    Per-user daemon: ~/.config/tetherx/config.toml
+# Missing keys use these defaults, so you only need the lines you change.
+# Restart the daemon after editing: sudo systemctl restart tetherx
+
+[transport]
+# How phones connect: "auto", "adb" (USB debugging), "aoa" (Android Open Accessory, needs -tags aoa build)
+# or "wifi" (Wireless Mode, Pro).
+preferred = "auto"
+# Switch USB phones into AOA mode automatically. Off by default so MTP file transfer keeps working.
+aoa_auto_switch = false
+
+[network]
+# "forward" (laptop uses the phone's internet), "reverse" (phone uses the laptop's),
+# "both", or "lan" (virtual LAN only).
+mode = "forward"
+# IPv6 over the tether: "auto", "v4-only" or "off".
+ipv6_mode = "auto"
+# TUN (tetherx0) MTU. Keep 1280..1500; phones' uplinks can't carry more than 1500.
+mtu = 1500
+# Virtual LAN subnets handed out to phones.
+subnet_v4 = "10.214.0.0/24"
+subnet_v6 = "fd7e:7e40::/64"
+# Rewrite outgoing HTTP User-Agent headers to a phone-like value (stealth against tether detection).
+mask_user_agent = true
+# Custom User-Agent for mask_user_agent; empty = built-in default.
+user_agent = ""
+# [Pro] Use every connected phone, not just the primary. Same as `tetherx bond on|off`.
+bonding = false
+# How bonding spreads connections (only when bonding = true):
+#   "auto"   - primary only until it is saturated or unhealthy, then new sites spill over (default)
+#   "spread" - every new connection is spread across phones by speed
+#   "off"    - primary only
+# Setting "auto"/"spread" without a bonding key turns bonding on.
+bonding_mode = "auto"
+# Auto mode keeps each destination site on one phone (stable public IP) for this many minutes
+# after its last connection. 0 = default (10), negative = off.
+bonding_sticky_minutes = 10
+# Keep the system-wide gateway (routes + DNS on tetherx0) up this many seconds after the last phone
+# drops, so a blip or USB/Wi-Fi switch never takes the network away. 0 = restore host routes at once.
+hold_down_seconds = 90
+# During hold-down, how long a new connection waits for a phone before it is reset. 0 = 15.
+hold_wait_seconds = 15
+
+[dns]
+# "auto" uses the encrypted upstreams below.
+mode = "auto"
+# Encrypted upstreams only: https:// (DoH) or tls:// (DoT). Plain udp:// entries are migrated away.
+upstreams = [
+  "https://1.1.1.1/dns-query",
+  "https://8.8.8.8/dns-query",
+  "tls://1.1.1.1:853",
+  "tls://8.8.8.8:853",
+]
+# Hosts-format blocklist files.
+blocklist_paths = []
+# Max cached answers (LRU). 0 = 10000.
+cache_size = 10000
+# Serve expired answers during outages for up to this many seconds (RFC 8767).
+# 0 = 86400 (1 day), negative = never serve stale.
+stale_max_age_seconds = 86400
+# How long a query for an expired answer waits for a fresh one before the stale answer is used. 0 = 800.
+stale_client_timeout_ms = 800
+# Don't refresh popular answers before they expire.
+disable_prefetch = false
+
+[proxy]
+# Local SOCKS5 and HTTP CONNECT proxies (used without the system TUN, e.g. per-user daemon).
+socks5_addr = "127.0.0.1:1080"
+http_addr = "127.0.0.1:8080"
+# Point the desktop's system proxy at the HTTP proxy while a phone is connected.
+auto_system_proxy = false
+
+[control]
+# Web UI / HTTP API address. The CLI falls back to it when no control socket is reachable.
+webui_addr = "127.0.0.1:17420"
+# Give /run/tetherx/tetherx.sock to this group (mode 0660) instead of "tetherx". The daemon must be a
+# member: add SupplementaryGroups=NAME to tetherx.service. Empty = default (group tetherx).
+socket_group = ""
+
+[power]
+# Hold a logind sleep/idle block inhibitor while a phone session is active (released ~2 min after
+# the last session). Lid close and critical battery still suspend. The system service needs
+# /etc/polkit-1/rules.d/49-tetherx.rules (installed by `tetherx setup-linux`).
+keep_awake = true
+# Release the inhibitor at or below this battery % while discharging, so the laptop can still sleep.
+# 0 = no floor.
+battery_floor_pct = 15
+
+# Per-device overrides, keyed by ADB/USB serial (or Wireless device id):
+# [devices."R5CY42PP8GB"]
+# device_proxy_port = 0
+# transport = "adb"
+# aoa_auto_switch = false

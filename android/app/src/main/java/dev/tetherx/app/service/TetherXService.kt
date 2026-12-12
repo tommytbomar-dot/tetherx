@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -56,9 +57,14 @@ import dev.tetherx.app.net.ProxyPolicyEngine
 import dev.tetherx.app.net.StandaloneProxyServer
 import dev.tetherx.app.net.StandaloneProxyStats
 import dev.tetherx.app.net.WifiCredentials
+import dev.tetherx.app.proto.ResumeProto
+import dev.tetherx.app.proto.TxFrame
 import dev.tetherx.app.proto.TxProto
 import dev.tetherx.app.transport.AdbTransportListener
 import dev.tetherx.app.transport.AoaTransportHandler
+import dev.tetherx.app.transport.HotspotJoinStatus
+import dev.tetherx.app.transport.HotspotJoiner
+import dev.tetherx.app.transport.LaptopHotspotConfig
 import dev.tetherx.app.transport.WifiDirectController
 import dev.tetherx.app.transport.WifiDirectInfo
 import dev.tetherx.app.transport.WirelessTransportListener
@@ -71,6 +77,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -185,6 +192,10 @@ class TetherXService : VpnService() {
     )
 
     companion object {
+        private const val SESSION_PREFS = "tetherx_session"
+        const val PREF_SESSION_RESUME = "session_resume"
+        const val DEFAULT_RESUME_WINDOW_MS = 60_000L
+        private val RESUME_TOKEN_RE = Regex("^[0-9a-f]{32}$")
         const val SELF_PACKAGE = "dev.tetherx.app"
         const val DEFAULT_MTU = 1500
         const val DEFAULT_LAN_IPV4 = "10.214.0.10"
@@ -195,6 +206,8 @@ class TetherXService : VpnService() {
         const val ACTION_START = "dev.tetherx.app.action.START"
         private const val HOTSPOT_PREFS = "tetherx_hotspot"
         private const val PREF_WIFI_DIRECT_ON = "wifi_direct_on"
+        /** PC wireless bridge (TLS listener) left on by the user; restored on restart/boot. */
+        private const val PREF_WIRELESS_BRIDGE_ON = "wireless_bridge_on"
         /** Set by ACTION_STOP ("Stop sharing"); cleared by any explicit start action. */
         private const val PREF_USER_STOPPED = "user_stopped"
         private const val PREF_AD_BLOCK = "ad_block"
@@ -220,6 +233,55 @@ class TetherXService : VpnService() {
                 !prefs.getBoolean(PREF_USER_STOPPED, false) &&
                 hasWifiDirectPermission(context)
         }.getOrDefault(false)
+
+        /** Whether the PC wireless bridge should come back on its own (boot, update, process restart). */
+        fun shouldRestoreWirelessBridge(context: Context): Boolean = runCatching {
+            val prefs = context.getSharedPreferences(HOTSPOT_PREFS, Context.MODE_PRIVATE)
+            shouldRestoreWirelessBridge(
+                bridgeOn = prefs.getBoolean(PREF_WIRELESS_BRIDGE_ON, false),
+                userStopped = prefs.getBoolean(PREF_USER_STOPPED, false),
+            )
+        }.getOrDefault(false)
+
+        internal fun shouldRestoreWirelessBridge(bridgeOn: Boolean, userStopped: Boolean): Boolean =
+            bridgeOn && !userStopped
+
+        /** The user turned the bridge off: don't bring it back on restart or boot. */
+        fun forgetWirelessBridge(context: Context) {
+            runCatching {
+                context.getSharedPreferences(HOTSPOT_PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(PREF_WIRELESS_BRIDGE_ON, false).apply()
+            }
+        }
+
+        /**
+         * Wi-Fi lock modes held while the PC bridge is on. LOW_LATENCY (API 29+) is only in
+         * effect while the app is in front with the screen on; HIGH_PERF covers the rest on
+         * releases where it still works (API 34+ maps it to LOW_LATENCY). Holding both is the
+         * combination WifiManager documents.
+         */
+        @Suppress("DEPRECATION")
+        internal fun bridgeWifiLockModes(sdkInt: Int): List<Int> =
+            if (sdkInt >= Build.VERSION_CODES.Q) {
+                listOf(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, WifiManager.WIFI_MODE_FULL_HIGH_PERF)
+            } else {
+                listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF)
+            }
+
+        /**
+         * A Wi-Fi Direct group started only because the bridge came up before Wi-Fi joined an
+         * access point is dropped once the phone is a Wi-Fi client (station IP known), unless the
+         * hotspot feature uses it or someone is connected to it. A second group on another
+         * channel makes the radio time-share, which hurts an already weak link.
+         */
+        internal fun shouldDropBridgeOnlyP2pGroup(
+            bridgeOn: Boolean,
+            hotspotOn: Boolean,
+            stationIp: String,
+            groupActive: Boolean,
+            groupClientCount: Int,
+        ): Boolean = bridgeOn && !hotspotOn && groupActive && groupClientCount == 0 &&
+            WifiDirectController.isUsableStationIpv4(stationIp)
 
         internal fun hasWifiDirectPermission(context: Context): Boolean {
             val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -270,6 +332,11 @@ class TetherXService : VpnService() {
         const val ACTION_START_WIRELESS = "dev.tetherx.app.action.START_WIRELESS"
         const val ACTION_STOP_WIRELESS = "dev.tetherx.app.action.STOP_WIRELESS"
         const val ACTION_START_WIFI_DIRECT = "dev.tetherx.app.action.START_WIFI_DIRECT"
+        /** Saves the laptop hotspot (EXTRA_LAPTOP_SSID / EXTRA_LAPTOP_PSK; blank SSID = off). Never starts foreground. */
+        const val ACTION_SET_LAPTOP_HOTSPOT = "dev.tetherx.app.action.SET_LAPTOP_HOTSPOT"
+        const val EXTRA_LAPTOP_SSID = "laptop_ssid"
+        const val EXTRA_LAPTOP_PSK = "laptop_psk"
+        const val EXTRA_LAPTOP_BSSID = "laptop_bssid"
         const val ACTION_STOP_WIFI_DIRECT = "dev.tetherx.app.action.STOP_WIFI_DIRECT"
         const val ACTION_SET_MODE = "dev.tetherx.app.action.SET_MODE"
         const val ACTION_RELOAD_POLICY = "dev.tetherx.app.action.RELOAD_POLICY"
@@ -278,6 +345,9 @@ class TetherXService : VpnService() {
         // Extension-point actions (Step 0). Like ACTION_STOP_WIFI_DIRECT they never start foreground.
         const val ACTION_SET_DEVICE_PROFILE = "dev.tetherx.app.action.SET_DEVICE_PROFILE"
         const val ACTION_FORGET_DEVICE = "dev.tetherx.app.action.FORGET_DEVICE"
+        /** Revoke a newly paired wireless computer ([EXTRA_CLIENT_ID]); from the "paired" notice. */
+        const val ACTION_REVOKE_WIRELESS_CLIENT = "dev.tetherx.app.action.REVOKE_WIRELESS_CLIENT"
+        const val EXTRA_CLIENT_ID = "client_id"
         const val ACTION_SET_AD_BLOCK = "dev.tetherx.app.action.SET_AD_BLOCK"
         const val ACTION_PAUSE_HOTSPOT = "dev.tetherx.app.action.PAUSE_HOTSPOT"
         /** Allowance plan edited in the app: re-evaluate now. Never starts foreground. */
@@ -309,6 +379,7 @@ class TetherXService : VpnService() {
         private const val CONSENT_CHANNEL_ID = "tetherx_consent"
         private const val NOTIFICATION_ID = 1001
         private const val CONSENT_NOTIFICATION_ID = 1002
+        private const val PAIRED_NOTIFICATION_ID = 1003
         private const val TUN_OUT_QUEUE_CAP = 512
 
         private val _stateFlow = MutableStateFlow(ServiceState())
@@ -607,10 +678,16 @@ class TetherXService : VpnService() {
     private lateinit var notificationManager: NotificationManager
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiDirectWifiLock: WifiManager.WifiLock? = null
+    /** Held exactly while the PC wireless bridge is on (see [bridgeWifiLockModes]). */
+    private var bridgeWifiLocks: List<WifiManager.WifiLock> = emptyList()
+    /** IPv4 of each Wi-Fi network the phone is joined to as a client; tracked while the bridge is on. */
+    private val wifiStationIps = ConcurrentHashMap<Network, String>()
+    private val wifiStationCallbackRegistered = AtomicBoolean(false)
 
     private val physicalNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
     private val physicalNetwork = AtomicReference<Network?>(null)
     private val physicalNetworkType = AtomicReference("")
+    private val radioStats by lazy { RadioStatsCollector(this) }
     private val networkCallbackRegistered = AtomicBoolean(false)
     private val cachedUserAgent = AtomicReference<String?>(null)
 
@@ -636,6 +713,42 @@ class TetherXService : VpnService() {
     private val sessionLock = Any()
     @Volatile private var currentSession: SessionEngine? = null
     private var currentForwardEngine: ForwardProxyEngine? = null
+
+    // Session resume (docs/session-resume.md), guarded by sessionLock. An engine whose link
+    // died with resume negotiated parks here (sockets open) until a new session adopts it.
+    private var parkedForward: ForwardProxyEngine? = null
+    private var resumeToken: String = ""
+    private var resumeWindowMs: Long = DEFAULT_RESUME_WINDOW_MS
+
+    /** App flag (default on); inert unless the daemon also advertises "resume". */
+    private fun sessionResumeEnabled(): Boolean =
+        getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE).getBoolean(PREF_SESSION_RESUME, true)
+
+    /** Parks [engine] if resume allows it; else closes it. Caller holds sessionLock. */
+    private fun parkOrCloseLocked(engine: ForwardProxyEngine) {
+        if (parkedForward === engine && engine.isParked) {
+            engine.park(resumeWindowMs)
+            return
+        }
+        val parked = resumeToken.isNotEmpty() && engine.resumeActive &&
+            engine.park(resumeWindowMs) { onParkedExpired(engine) }
+        if (parked) {
+            parkedForward = engine
+        } else {
+            if (parkedForward === engine) parkedForward = null
+            engine.closeAll()
+        }
+    }
+
+    private fun onParkedExpired(engine: ForwardProxyEngine) {
+        synchronized(sessionLock) {
+            if (parkedForward === engine) {
+                parkedForward = null
+                resumeToken = ""
+            }
+            if (currentForwardEngine !== engine) engine.closeAll()
+        }
+    }
     // Guarded by helloLock (writes) and @Volatile (reads) — never by sessionLock, so the main
     // thread never waits for sessionLock, which transport threads hold during slow setup.
     private val helloLock = Any()
@@ -657,6 +770,10 @@ class TetherXService : VpnService() {
     private var adbListener: AdbTransportListener? = null
     private var wirelessListener: WirelessTransportListener? = null
     private var wifiDirectController: WifiDirectController? = null
+    /** Keeps the phone on the laptop's hotspot while the bridge is on (null when not configured). */
+    private var hotspotJoiner: HotspotJoiner? = null
+    /** Phone IPv4 on the laptop's hotspot from [hotspotJoiner]; wins over other Wi-Fi as bridge host. */
+    @Volatile private var hotspotJoinIp = ""
     private var standaloneProxyServer: StandaloneProxyServer? = null
     private val wirelessEnabled = AtomicBoolean(false)
     private val wifiDirectHotspotEnabled = AtomicBoolean(false)
@@ -832,18 +949,21 @@ class TetherXService : VpnService() {
                 // process restart or reboot (audit: reopening the app re-broadcast the hotspot).
                 markUserStopped(true)
                 rememberWifiDirectHotspot(false)
+                forgetWirelessBridge(this)
                 stopServiceAndSession()
                 return START_NOT_STICKY
             }
 
             ACTION_START_WIRELESS -> {
                 markUserStopped(false)
+                rememberWirelessBridgeOn()
                 ensureRunningForeground()
                 startWirelessTransport()
                 return START_STICKY
             }
 
             ACTION_STOP_WIRELESS -> {
+                forgetWirelessBridge(this)
                 stopWirelessTransport()
                 return START_STICKY
             }
@@ -856,6 +976,19 @@ class TetherXService : VpnService() {
                 return START_STICKY
             }
 
+            ACTION_SET_LAPTOP_HOTSPOT -> {
+                LaptopHotspotConfig.save(
+                    this,
+                    LaptopHotspotConfig(
+                        intent.getStringExtra(EXTRA_LAPTOP_SSID).orEmpty(),
+                        intent.getStringExtra(EXTRA_LAPTOP_PSK).orEmpty(),
+                        intent.getStringExtra(EXTRA_LAPTOP_BSSID).orEmpty(),
+                    ),
+                )
+                if (wirelessEnabled.get()) startHotspotJoiner()
+                return START_STICKY
+            }
+
             ACTION_STOP_WIFI_DIRECT -> {
                 rememberWifiDirectHotspot(false)
                 stopWifiDirectHotspot()
@@ -864,6 +997,11 @@ class TetherXService : VpnService() {
 
             ACTION_SET_DEVICE_PROFILE -> {
                 decodeDeviceProfile(intent.getStringExtra(EXTRA_DEVICE_PROFILE_JSON))?.let { onSetDeviceProfile(it) }
+                return START_STICKY
+            }
+
+            ACTION_REVOKE_WIRELESS_CLIENT -> {
+                intent.getStringExtra(EXTRA_CLIENT_ID)?.takeIf { it.isNotBlank() }?.let { onRevokeWirelessClient(it) }
                 return START_STICKY
             }
 
@@ -1255,6 +1393,168 @@ class TetherXService : VpnService() {
         startForegroundWithNotification(buildNotification(NotificationBuilder.content(_stateFlow.value)))
         startAdbListener()
         restoreWifiDirectHotspotIfRemembered()
+        restoreWirelessBridgeIfRemembered()
+    }
+
+    /**
+     * Brings the PC wireless bridge back after a process kill (sticky restart), update or
+     * reboot if the user left it on. Only an explicit "turn off" / "Stop sharing" forgets it.
+     */
+    private fun restoreWirelessBridgeIfRemembered() {
+        if (wirelessEnabled.get()) return
+        if (!shouldRestoreWirelessBridge(this)) return
+        logI("restoring PC wireless bridge")
+        startWirelessTransport()
+    }
+
+    private fun rememberWirelessBridgeOn() {
+        runCatching { hotspotPrefs().edit().putBoolean(PREF_WIRELESS_BRIDGE_ON, true).apply() }
+    }
+
+    /** Keeps the Wi-Fi radio out of power save while the PC bridge is on. */
+    private fun acquireBridgeWifiLocks() {
+        runCatching {
+            if (bridgeWifiLocks.isEmpty()) {
+                val wifi = applicationContext.getSystemService(WifiManager::class.java) ?: return
+                bridgeWifiLocks = bridgeWifiLockModes(Build.VERSION.SDK_INT).mapNotNull { mode ->
+                    runCatching {
+                        wifi.createWifiLock(mode, "TetherX::Bridge$mode").apply { setReferenceCounted(false) }
+                    }.getOrNull()
+                }
+            }
+            bridgeWifiLocks.forEach { lock -> runCatching { if (!lock.isHeld) lock.acquire() } }
+        }.onFailure { logW("bridge wifi lock failed", it) }
+    }
+
+    private fun releaseBridgeWifiLocks() {
+        bridgeWifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
+    }
+
+    /** Releases the CPU wake lock unless a session, the bridge or the hotspot still needs it. */
+    private fun releaseWakeLockIfIdle() {
+        if (currentSession != null || wirelessEnabled.get() || wifiDirectHotspotEnabled.get()) return
+        releaseWakeLock()
+    }
+
+    private val wifiStationCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val ip = stationIpv4(linkProperties)
+            val previous = if (ip.isBlank()) wifiStationIps.remove(network) else wifiStationIps.put(network, ip)
+            if (previous.orEmpty() != ip) mainHandler.post { onWifiStationChanged() }
+        }
+
+        override fun onLost(network: Network) {
+            if (wifiStationIps.remove(network) != null) mainHandler.post { onWifiStationChanged() }
+        }
+    }
+
+    private fun stationIpv4(lp: LinkProperties?): String =
+        lp?.linkAddresses.orEmpty()
+            .mapNotNull { (it.address as? Inet4Address)?.hostAddress }
+            .firstOrNull { WifiDirectController.isUsableStationIpv4(it) }
+            .orEmpty()
+
+    /** IPv4 the phone holds as a Wi-Fi client (joined to an AP, e.g. the laptop's hotspot), or "". */
+    private fun currentWifiStationIp(): String =
+        hotspotJoinIp.ifBlank { wifiStationIps.values.firstOrNull { it.isNotBlank() }.orEmpty() }
+
+    /** Starts (or restarts with new settings) the laptop hotspot joiner; stops it if unconfigured. */
+    private fun startHotspotJoiner() {
+        val config = LaptopHotspotConfig.load(this)
+        if (!config.configured) {
+            stopHotspotJoiner()
+            return
+        }
+        val joiner = hotspotJoiner ?: HotspotJoiner(this) { status -> onHotspotJoinStatus(status) }
+            .also { hotspotJoiner = it }
+        joiner.start(config)
+    }
+
+    private fun stopHotspotJoiner() {
+        hotspotJoiner?.stop()
+        hotspotJoiner = null
+        hotspotJoinIp = ""
+        runCatching { wirelessListener?.bindTo(null) }
+        updateState { it.copy(laptopHotspotStatus = "") }
+    }
+
+    /** Main thread. Joined / lost / retrying: bind the listener to the hotspot IP and refresh the host. */
+    private fun onHotspotJoinStatus(status: HotspotJoinStatus) {
+        if (!wirelessEnabled.get()) return
+        val ip = if (status.phase == dev.tetherx.app.transport.HotspotJoinPolicy.Phase.JOINED) status.ip else ""
+        if (ip != hotspotJoinIp) {
+            hotspotJoinIp = ip
+            val addr = ip.takeIf { it.isNotBlank() }?.let { runCatching { java.net.InetAddress.getByName(it) }.getOrNull() }
+            runCatching { wirelessListener?.bindTo(addr) }.onFailure { logW("bridge rebind failed", it) }
+            logI("laptop hotspot: ${status.phase} ${status.ssid} ip=$ip")
+        }
+        updateState { it.copy(laptopHotspotStatus = status.label()) }
+        if (!maybeDropBridgeOnlyP2pGroup()) refreshWirelessState()
+    }
+
+    /** Watches Wi-Fi client networks so the bridge host follows Wi-Fi joins, IP changes and drops. */
+    private fun registerWifiStationCallback() {
+        if (!wifiStationCallbackRegistered.compareAndSet(false, true)) return
+        wifiStationIps.clear() // drop anything a late callback added after the last unregister
+        // Seed now: callbacks arrive asynchronously and startWirelessTransport decides right away.
+        runCatching {
+            @Suppress("DEPRECATION")
+            for (net in connectivityManager.allNetworks) {
+                val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    continue
+                }
+                val ip = stationIpv4(connectivityManager.getLinkProperties(net))
+                if (ip.isNotBlank()) wifiStationIps[net] = ip
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            // A laptop hotspot may have no internet of its own (it gets it through this phone).
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            connectivityManager.registerNetworkCallback(request, wifiStationCallback)
+        }.onFailure {
+            wifiStationCallbackRegistered.set(false)
+            logW("wifi station callback failed", it)
+        }
+    }
+
+    private fun unregisterWifiStationCallback() {
+        if (wifiStationCallbackRegistered.compareAndSet(true, false)) {
+            runCatching { connectivityManager.unregisterNetworkCallback(wifiStationCallback) }
+        }
+        wifiStationIps.clear()
+    }
+
+    /** Main thread. Wi-Fi joined, left or changed address: refresh the bridge host. */
+    private fun onWifiStationChanged() {
+        if (!wirelessEnabled.get()) return
+        if (!maybeDropBridgeOnlyP2pGroup()) refreshWirelessState()
+    }
+
+    /** True if it stopped the group (which refreshes the bridge state through the p2p callback). */
+    private fun maybeDropBridgeOnlyP2pGroup(): Boolean {
+        val p2p = wifiDirectController ?: return false
+        val info = latestWifiDirectInfo
+        val station = currentWifiStationIp()
+        if (!shouldDropBridgeOnlyP2pGroup(
+                bridgeOn = wirelessEnabled.get(),
+                hotspotOn = wifiDirectHotspotEnabled.get(),
+                stationIp = station,
+                groupActive = info.active,
+                groupClientCount = info.clientCount,
+            )
+        ) {
+            return false
+        }
+        logI("Wi-Fi joined ($station): stopping idle Wi-Fi Direct group used only by the bridge")
+        latestWifiDirectInfo = WifiDirectInfo()
+        p2p.stopGroup()
+        return true
     }
 
     /**
@@ -1336,6 +1636,8 @@ class TetherXService : VpnService() {
 
     private fun startWirelessTransport() {
         if (!wirelessEnabled.compareAndSet(false, true)) {
+            // Already on: the user asked again (e.g. "Show new pairing code"): fresh 5-min window.
+            wirelessListener?.openPairingWindow()
             refreshWirelessState()
             return
         }
@@ -1347,6 +1649,8 @@ class TetherXService : VpnService() {
             deviceIdProvider = { wirelessDeviceId() },
             deviceNameProvider = { Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android" },
             onPaired = { refreshWirelessState() },
+            onPairingStateChanged = { refreshWirelessState() },
+            onNewClientPaired = { clientId -> notifyNewWirelessClient(clientId) },
         ) { input, output ->
             attachTransport("wifi", input, output)
         }.also { wirelessListener = it }
@@ -1364,9 +1668,17 @@ class TetherXService : VpnService() {
             }
             return
         }
+        // Weak-link hardening: keep the Wi-Fi radio out of power save and the CPU awake so the
+        // listener answers the laptop's reconnects at once. Both are dropped when the bridge stops.
+        acquireWakeLock()
+        acquireBridgeWifiLocks()
+        registerWifiStationCallback()
+        startHotspotJoiner()
 
-        val endpoint = WifiDirectController.detectBestWirelessEndpoint()
-        if (endpoint.kind != "hotspot" && endpoint.kind != "wifi") {
+        val endpoint = WifiDirectController.detectBestWirelessEndpoint(currentWifiStationIp())
+        // With a laptop hotspot configured the joiner brings Wi-Fi up; a Wi-Fi Direct group
+        // would only win the host (192.168.49.x) and time-share the radio.
+        if (endpoint.kind != "hotspot" && endpoint.kind != "wifi" && hotspotJoiner == null) {
             ensureWifiDirectGroupStarted()
         }
         refreshWirelessState()
@@ -1380,6 +1692,9 @@ class TetherXService : VpnService() {
         }
         wirelessListener?.stop()
         wirelessListener = null
+        stopHotspotJoiner() // after the listener is gone: no pointless wildcard rebind
+        unregisterWifiStationCallback()
+        releaseBridgeWifiLocks()
         releaseCellularNetworkHoldIfUnused()
         if (wasEnabled) {
             reselectPhysicalNetwork()
@@ -1390,6 +1705,8 @@ class TetherXService : VpnService() {
                 currentForwardEngine?.closeAll()
             }
         }
+        // A closing Wi-Fi session releases it in onClosed; an ADB/AOA session or the hotspot keeps it.
+        releaseWakeLockIfIdle()
         updateState {
             it.copy(
                 wirelessEnabled = false,
@@ -1398,6 +1715,7 @@ class TetherXService : VpnService() {
                 wirelessPassphrase = "",
                 wirelessHost = "",
                 wirelessPairCode = "",
+                wirelessPairStatus = "",
                 wirelessLinkType = "",
                 wirelessPairingUri = "",
                 wirelessError = null,
@@ -1408,7 +1726,7 @@ class TetherXService : VpnService() {
     private fun ensureWifiDirectGroupStarted() {
         val p2p = wifiDirectController ?: WifiDirectController(this) { info ->
             latestWifiDirectInfo = info
-            if (wirelessEnabled.get()) refreshWirelessState()
+            if (wirelessEnabled.get() && !maybeDropBridgeOnlyP2pGroup()) refreshWirelessState()
             if (wifiDirectHotspotEnabled.get()) refreshWifiDirectHotspotState()
             runCatching { learnWifiDirectNames(info.clientIpNames) }.onFailure { logW("name mapping failed", it) }
         }.also { wifiDirectController = it }
@@ -1518,9 +1836,7 @@ class TetherXService : VpnService() {
         if (wasEnabled) {
             reselectPhysicalNetwork()
         }
-        if (currentSession == null) {
-            releaseWakeLock()
-        }
+        releaseWakeLockIfIdle()
         updateState {
             it.copy(
                 wifiDirectHotspotEnabled = false,
@@ -1588,7 +1904,7 @@ class TetherXService : VpnService() {
         if (!enabled) return
         val listener = wirelessListener
         val info = latestWifiDirectInfo
-        val detected = WifiDirectController.detectBestWirelessEndpoint()
+        val detected = WifiDirectController.detectBestWirelessEndpoint(currentWifiStationIp())
         val host = when {
             detected.ip.isNotBlank() -> detected.ip
             info.active && info.ownerIp.isNotBlank() -> info.ownerIp
@@ -1620,6 +1936,7 @@ class TetherXService : VpnService() {
                 wirelessPassphrase = info.passphrase,
                 wirelessHost = host,
                 wirelessPairCode = pairCode,
+                wirelessPairStatus = listener?.pairingStatus().orEmpty(),
                 wirelessLinkType = linkType,
                 wirelessPairingUri = uri,
                 wirelessError = if (host.isNotBlank()) null else info.error,
@@ -1705,9 +2022,18 @@ class TetherXService : VpnService() {
         lateinit var newForward: ForwardProxyEngine
 
         synchronized(sessionLock) {
+            // Park before closing the old session so its streams survive a transport switch.
+            currentForwardEngine?.let { parkOrCloseLocked(it) }
             currentSession?.close()
-            currentForwardEngine?.closeAll()
             teardownVpn()
+            val resumeOn = sessionResumeEnabled()
+            val adopted = parkedForward?.takeIf { resumeOn && !it.isClosed && it.isParked }
+            if (adopted == null) {
+                parkedForward?.closeAll()
+                parkedForward = null
+                resumeToken = ""
+            }
+            parkedForward = null
 
             val desiredMode = _stateFlow.value.mode.ifBlank { "forward" }
             val sessionHolder = AtomicReference<SessionEngine?>()
@@ -1734,26 +2060,35 @@ class TetherXService : VpnService() {
 
                 override fun sendIcmpReply(seqId: Int, payload: TxProto.IcmpPayload): Boolean =
                     sink()?.sendIcmpReply(seqId, payload) ?: false
+
+                override fun sendCtrlFrame(frame: TxFrame): Boolean =
+                    sink()?.sendCtrlFrame(frame) ?: false
             }
 
-            newForward = ForwardProxyEngine(
+            newForward = adopted?.also { it.adopt(lazySink) } ?: ForwardProxyEngine(
                 outboundNetworkProvider = { currentPhysicalNetwork()?.let(::AndroidOutboundNetwork) },
                 frameSink = lazySink,
             )
+            val helloToken = if (adopted != null) resumeToken else ""
+            val baseCaps = listOf("forward", "reverse", "lan", "ipv6")
 
             val deviceModel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
             newSession = SessionEngine(
                 transportName = transportName,
                 input = input,
                 output = output,
-                listener = createSessionListener(transportName, newForward, sessionHolder),
-                deviceId = if (transportName == "wifi") wirelessDeviceId() else "",
+                listener = createSessionListener(transportName, newForward, sessionHolder, resumeOn, helloToken),
+                // Resume binds its token to a stable id; the adb serial differs from Wi-Fi's.
+                deviceId = if (transportName == "wifi" || resumeOn) wirelessDeviceId() else "",
+                capabilities = if (resumeOn) baseCaps + ResumeProto.CAP_RESUME else baseCaps,
+                resumeToken = helloToken,
+                resumeWindowMs = if (resumeOn) DEFAULT_RESUME_WINDOW_MS.toInt() else 0,
                 deviceName = deviceModel,
                 initialMode = desiredMode,
                 userAgent = resolveDefaultUserAgent(),
                 sendInitialHello = true,
-                keepaliveIntervalMs = if (transportName == "wifi") 3_000L else SessionEngine.DEFAULT_KEEPALIVE_INTERVAL_MS,
-                deadTimeoutMs = if (transportName == "wifi") 10_000L else SessionEngine.DEFAULT_DEAD_TIMEOUT_MS,
+                keepaliveIntervalMs = SessionEngine.timeoutsFor(transportName).first,
+                deadTimeoutMs = SessionEngine.timeoutsFor(transportName).second,
             )
             sessionHolder.set(newSession)
 
@@ -1782,6 +2117,8 @@ class TetherXService : VpnService() {
         transportName: String,
         forwardEngine: ForwardProxyEngine,
         sessionHolder: AtomicReference<SessionEngine?>,
+        resumeOn: Boolean = false,
+        helloToken: String = "",
     ): SessionListener = object : SessionListener {
 
         override fun onHello(payload: TxProto.HelloPayload): TxProto.HelloPayload {
@@ -1847,6 +2184,21 @@ class TetherXService : VpnService() {
         }
 
         override fun onHelloAck(payload: TxProto.HelloPayload) {
+            val negotiated = resumeOn && ResumeProto.CAP_RESUME in payload.capabilities &&
+                RESUME_TOKEN_RE.matches(payload.resumeToken)
+            val resumed = negotiated && payload.resumed && helloToken.isNotEmpty() && payload.resumeToken == helloToken
+            synchronized(sessionLock) {
+                if (currentSession === sessionHolder.get()) {
+                    resumeToken = if (negotiated) payload.resumeToken else ""
+                    resumeWindowMs = if (negotiated && payload.resumeWindowMs > 0) {
+                        minOf(payload.resumeWindowMs.toLong(), DEFAULT_RESUME_WINDOW_MS)
+                    } else {
+                        DEFAULT_RESUME_WINDOW_MS
+                    }
+                }
+            }
+            // Before any stream frame of this session (same reader thread).
+            forwardEngine.onHandshake(negotiated, resumed)
             updateState {
                 it.copy(
                     connected = true,
@@ -1884,6 +2236,14 @@ class TetherXService : VpnService() {
 
         override fun onTcpClose(streamId: Int, closeFlags: Byte) {
             forwardEngine.handleTcpClose(streamId, closeFlags)
+        }
+
+        override fun onTcpAck(streamId: Int, rxTotal: Long) {
+            forwardEngine.handleTcpAck(streamId, rxTotal)
+        }
+
+        override fun onResume(entries: List<ResumeProto.StreamState>, final: Boolean) {
+            forwardEngine.handleResume(entries, final)
         }
 
         override fun onUdpDatagram(flowId: Int, payload: TxProto.UdpDatagramPayload) {
@@ -1952,8 +2312,16 @@ class TetherXService : VpnService() {
         }
 
         override fun onClosed(error: Throwable?) {
-            forwardEngine.closeAll()
             val shouldCleanup = synchronized(sessionLock) {
+                // Link loss (error) may park; an explicit close (null) never does, unless the
+                // engine was already parked by attachTransport for a transport switch.
+                if (forwardEngine.isParked && parkedForward === forwardEngine) {
+                    Unit
+                } else if (error != null && currentSession === sessionHolder.get()) {
+                    parkOrCloseLocked(forwardEngine)
+                } else {
+                    forwardEngine.closeAll()
+                }
                 if (currentSession === sessionHolder.get()) {
                     currentSession = null
                     currentForwardEngine = null
@@ -1964,7 +2332,8 @@ class TetherXService : VpnService() {
             }
             if (shouldCleanup) {
                 teardownVpn()
-                releaseWakeLock()
+                // The bridge / hotspot hold it while on, so the next reconnect is accepted promptly.
+                releaseWakeLockIfIdle()
                 updateState {
                     it.copy(
                         connected = false,
@@ -2142,6 +2511,9 @@ class TetherXService : VpnService() {
             fwd = currentForwardEngine
             currentSession = null
             currentForwardEngine = null
+            parkedForward?.closeAll()
+            parkedForward = null
+            resumeToken = ""
         }
         fwd?.closeAll()
         sess?.close()
@@ -2326,6 +2698,7 @@ class TetherXService : VpnService() {
         }
 
         if (snap.connected) {
+            val radio = radioStats.snapshot() // cached; refreshes every 15 s
             sess.sendStats(
                 TxProto.StatsPayload(
                     batteryPct = readBatteryPct(),
@@ -2333,6 +2706,10 @@ class TetherXService : VpnService() {
                     networkType = physicalNetworkType.get(),
                     rxBytes = snap.rxBytes,
                     txBytes = snap.txBytes,
+                    cell = radio.cell,
+                    batteryTempC = radio.batteryTempC,
+                    charging = radio.charging,
+                    thermalStatus = radio.thermalStatus,
                 ),
             )
         }
@@ -2574,6 +2951,39 @@ class TetherXService : VpnService() {
         runCatching {
             notificationManager.notify(CONSENT_NOTIFICATION_ID, notification)
         }
+    }
+
+    /** "New computer paired" notice with a one-tap Revoke, so a pairing the user didn't make is visible. */
+    private fun notifyNewWirelessClient(clientId: String) {
+        val revoke = Intent(this, TetherXService::class.java)
+            .setAction(ACTION_REVOKE_WIRELESS_CLIENT)
+            .putExtra(EXTRA_CLIENT_ID, clientId)
+        val revokePi = PendingIntent.getService(
+            this,
+            clientId.hashCode(),
+            revoke,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CONSENT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("New computer paired with TetherX")
+            .setContentText("A computer just paired over Wi-Fi. Not you? Tap Revoke.")
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .addAction(0, "Revoke", revokePi)
+            .build()
+        runCatching { notificationManager.notify(PAIRED_NOTIFICATION_ID, notification) }
+    }
+
+    private fun onRevokeWirelessClient(clientId: String) {
+        val listener = wirelessListener
+        if (listener != null) {
+            listener.revokeClient(clientId)
+        } else {
+            WirelessTransportListener.SharedPrefsCredentialStore(this).remove(clientId)
+        }
+        runCatching { notificationManager.cancel(PAIRED_NOTIFICATION_ID) }
+        logI("revoked wireless client $clientId")
     }
 
     private fun cancelConsentNotification() {

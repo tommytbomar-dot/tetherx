@@ -204,23 +204,64 @@ func isLocalNonTunIPv4(host string) bool {
 	return false
 }
 
-func probeTCP(ctx context.Context, host string, port int, timeout time.Duration) bool {
-	pCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	var d net.Dialer
-	c, err := d.DialContext(pCtx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+// discoverHosts lists candidate phone hosts; tests replace it.
+var discoverHosts = DiscoverCandidateHosts
+
+// probeHost reports whether host:port accepts a TCP connection. When fp is set it must
+// also finish a TLS handshake presenting that SPKI pin, so a different TetherX phone
+// listening on the same port (two phones on one hotspot) does not count as this peer.
+func probeHost(ctx context.Context, host string, port int, fp string) bool {
+	if fp == "" {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	}
+	conn, _, err := dialPinnedTLS(ctx, host, port, fp)
 	if err != nil {
 		return false
 	}
-	_ = c.Close()
+	_ = conn.Close()
 	return true
 }
 
-func probeFirstHost(ctx context.Context, hosts []string, port int) (string, bool) {
+// probeReachableHosts returns, in input order, every host that accepts a TCP
+// connection on port within the probe window.
+func probeReachableHosts(ctx context.Context, hosts []string, port int) []string {
+	pCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	ok := make([]bool, len(hosts))
+	var wg sync.WaitGroup
+	for i, host := range hosts {
+		h := strings.TrimSpace(host)
+		if h == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok[i] = probeHost(pCtx, h, port, "")
+		}()
+	}
+	wg.Wait()
+	var out []string
+	for i, host := range hosts {
+		if ok[i] {
+			out = append(out, strings.TrimSpace(host))
+		}
+	}
+	return out
+}
+
+// probeFirstHost returns the first host that answers probeHost(fp) on port.
+func probeFirstHost(ctx context.Context, hosts []string, port int, fp string) (string, bool) {
 	if len(hosts) == 0 {
 		return "", false
 	}
-	pCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	pCtx, cancel := context.WithTimeout(ctx, peerProbeTimeout)
 	defer cancel()
 
 	resultCh := make(chan string, 1)
@@ -233,12 +274,9 @@ func probeFirstHost(ctx context.Context, hosts []string, port int) (string, bool
 		wg.Add(1)
 		go func(candidate string) {
 			defer wg.Done()
-			var d net.Dialer
-			c, err := d.DialContext(pCtx, "tcp", net.JoinHostPort(candidate, strconv.Itoa(port)))
-			if err != nil {
+			if !probeHost(pCtx, candidate, port, fp) {
 				return
 			}
-			_ = c.Close()
 			select {
 			case resultCh <- candidate:
 				cancel()

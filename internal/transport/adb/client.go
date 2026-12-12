@@ -243,6 +243,7 @@ func tuneADBConn(conn net.Conn) {
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetReadBuffer(1 << 20)
 		_ = tc.SetWriteBuffer(1 << 20)
+		transport.LimitUnsent(tc, 128<<10) // keep the session's fair scheduler in charge
 	}
 }
 

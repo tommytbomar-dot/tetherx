@@ -131,3 +131,19 @@ func (w *CreditWindow) Close() {
 	}
 	w.mu.Unlock()
 }
+
+// TryAcquireUpTo is the non-blocking form of AcquireUpTo: it returns false
+// when the window is closed or has no credit, leaving the caller to block.
+func (w *CreditWindow) TryAcquireUpTo(maxDesired uint32) (uint32, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.avail == 0 || maxDesired == 0 {
+		return 0, false
+	}
+	grant := maxDesired
+	if w.avail < grant {
+		grant = w.avail
+	}
+	w.avail -= grant
+	return grant, true
+}

@@ -35,9 +35,9 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 
 	"github.com/tetherx/tetherx/internal/dns"
-	"github.com/tetherx/tetherx/internal/proto"
 	"github.com/tetherx/tetherx/internal/session"
 	"github.com/tetherx/tetherx/internal/stealth"
+	"github.com/tetherx/tetherx/internal/uplink"
 )
 
 const (
@@ -145,6 +145,8 @@ type Stack struct {
 
 	icmpSem   chan struct{}
 	closeOnce sync.Once
+
+	uplinkGate atomic.Pointer[uplink.Gate] // hold-down waiting room (holddown.go)
 }
 
 // New initializes a dual-stack gVisor netstack wired to mgr and dnsSrv.
@@ -264,7 +266,7 @@ func New(cfg Config, mgr *session.Manager, dnsSrv *dns.Server) (*Stack, error) {
 		s.pumpOutbound(revEP, s.deliverReverseOutbound)
 	})
 	s.enterWG(func() {
-		s.pumpOutbound(fwdEP, s.writeTUN)
+		s.pumpTUNOutbound(fwdEP)
 	})
 
 	return s, nil
@@ -293,16 +295,21 @@ func newGVisorStack(mtu int, v6Enabled, allowLoopback bool, gwV4, gwV6 netip.Pre
 		TransportProtocols: transProtos,
 	})
 
-	// Tune TCP for high-BDP cellular / 5G links (CUBIC, SACK, auto-tuned 1–8 MiB buffers).
+	// Tune TCP (CUBIC, SACK, auto-tuned buffers). These buffers face the host over
+	// the in-memory TUN path (RTT well under 1 ms), not the cellular link: 2 MiB is
+	// ~16 ms at 1 Gbit/s, far above that path's BDP. The cellular BDP is covered by
+	// the per-stream session credit (recvwin.go) and the phone's own sockets, so
+	// anything above 2 MiB here was only per-flow standing queue (8 MiB = 4.8 s at
+	// 14 Mbit/s) that hid backpressure from the host's TCP.
 	sackOpt := tcpip.TCPSACKEnabled(true)
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &sackOpt)
 	modOpt := tcpip.TCPModerateReceiveBufferOption(true)
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &modOpt)
 	ccOpt := tcpip.CongestionControlOption("cubic")
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &ccOpt)
-	rcvRange := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
+	rcvRange := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 256 << 10, Max: 2 << 20}
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &rcvRange)
-	sndRange := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
+	sndRange := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 2 << 20}
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &sndRange)
 
 	ep := channel.New(defaultChannelDepth, uint32(mtu), tcpip.LinkAddress("\x02tx\x00\x00\x01"))
@@ -383,6 +390,9 @@ func (s *Stack) InjectReversePacket(serial string, pkt []byte) {
 	if ver == 6 && !s.v6Enabled {
 		return
 	}
+	if s.isNonUnicastDst(dstIP) {
+		return
+	}
 	if !s.cfg.AllowLoopback && (srcIP.IsLoopback() || dstIP.IsLoopback()) {
 		return
 	}
@@ -418,6 +428,9 @@ func (s *Stack) InjectForwardPacket(pkt []byte) {
 	}
 	if ver == 6 && !s.v6Enabled {
 		return
+	}
+	if s.isNonUnicastDst(dstIP) {
+		return // host multicast/broadcast (SSDP, WS-Discovery, mDNS, MLD): never relay or reflect
 	}
 
 	if s.mgr != nil && dstIP != s.cfg.GatewayV4 && dstIP != s.cfg.GatewayV6 {
@@ -778,16 +791,10 @@ func (s *Stack) handleForwardTCP(r *tcp.ForwarderRequest) {
 		r.Complete(true)
 		return
 	}
-	primary := s.mgr.PrimaryForward()
-	if primary == nil {
-		r.Complete(true)
-		return
-	}
-
+	// DialForward picks the uplink phone: the primary, or with bonding on the least
+	// busy phone (retrying on another phone if the dial fails).
 	dstAP := netip.AddrPortFrom(dstIP, id.LocalPort)
-	dialCtx, cancel := context.WithTimeout(s.ctx, defaultDialTimeout)
-	remoteConn, dialErr := primary.OpenTCP(dialCtx, dstAP)
-	cancel()
+	remoteConn, primary, dialErr := s.dialForwardHeld(dstAP)
 	if dialErr != nil {
 		r.Complete(true)
 		return
@@ -802,6 +809,7 @@ func (s *Stack) handleForwardTCP(r *tcp.ForwarderRequest) {
 	}
 
 	localConn := gonet.NewTCPConn(&wq, ep)
+	remoteConn = &rstOnErrorConn{Conn: remoteConn, abort: abortWithRST(ep)}
 	srcAP := netip.AddrPortFrom(srcIP, id.RemotePort)
 	s.relayConns("forward", "tcp", primary.Serial(), srcAP, dstAP, localConn, remoteConn, s.forwardMaskUA(primary))
 }
@@ -994,54 +1002,10 @@ func (s *Stack) handleForwardUDP(r *udp.ForwarderRequest) bool {
 		_ = conn.Close()
 		return true
 	}
-	primary := s.mgr.PrimaryForward()
-	if primary == nil {
-		_ = conn.Close()
-		return true
-	}
-
-	srcAP := netip.AddrPortFrom(srcIP, id.RemotePort)
-	dstAP := netip.AddrPortFrom(dstIP, id.LocalPort)
-	flow := s.addFlow("forward", "udp", primary.Serial(), srcAP.String(), dstAP.String())
-
-	flowID, releaseUDP, allocErr := primary.AllocUDPFlowHandler(func(_ uint16, pkt proto.UDPDatagramPayload) {
-		n, werr := conn.Write(pkt.Data)
-		if werr == nil {
-			flow.rx.Add(uint64(n))
-		}
-	})
-	if allocErr != nil {
-		s.removeFlow(flow.info.ID)
-		_ = conn.Close()
-		return true
-	}
-
-	cID := s.trackCloser(conn)
-	if !s.enterWG(func() {
-		defer s.removeFlow(flow.info.ID)
-		defer s.untrackCloser(cID)
-		defer releaseUDP()
-		defer conn.Close()
-
-		buf := make([]byte, 64*1024)
-		for {
-			_ = conn.SetReadDeadline(time.Now().Add(defaultUDPIdle))
-			n, rerr := conn.Read(buf)
-			if rerr != nil {
-				return
-			}
-			if serr := primary.SendUDPFlow(flowID, id.RemotePort, dstAP, buf[:n]); serr != nil {
-				return
-			}
-			flow.tx.Add(uint64(n))
-		}
-	}) {
-		s.removeFlow(flow.info.ID)
-		s.untrackCloser(cID)
-		releaseUDP()
-		_ = conn.Close()
-	}
-
+	// Each UDP 5-tuple (e.g. one QUIC connection) stays on the phone picked for it
+	// (auto bonding also keeps each destination site on one phone); with no phone it
+	// waits at the hold-down gate and re-homes when its phone drops (udphold.go).
+	s.serveForwardUDP(conn, netip.AddrPortFrom(srcIP, id.RemotePort), netip.AddrPortFrom(dstIP, id.LocalPort))
 	return true
 }
 

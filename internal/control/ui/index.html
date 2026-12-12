@@ -712,6 +712,43 @@
   }
   .empty { color: var(--muted); padding: 14px 4px; text-align: center; }
 
+  /* Health panel: daemon warnings + optional power / hold-down / bond mode */
+  .health-card { padding: 12px 16px; }
+  .health-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .health-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .health-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .health-item { margin: 0; flex-direction: column; gap: 4px; }
+  .health-item .health-title { font-weight: 700; }
+  .health-item .health-detail { font-size: 12.5px; opacity: 0.9; word-break: break-word; }
+  .health-item .cmd-box { margin-top: 4px; }
+  @media (max-width: 520px) {
+    .health-card { padding: 10px 12px; }
+    .health-item .cmd-box { flex-direction: column; align-items: stretch; }
+  }
+
+  /* Bond mode segmented control, per-phone rows, power + DNS cards */
+  .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 9px; overflow: hidden; flex-wrap: wrap; }
+  .seg button { border: 0; border-radius: 0; background: transparent; padding: 7px 14px; border-right: 1px solid var(--border); }
+  .seg button:last-child { border-right: 0; }
+  .seg button.active { background: rgba(56, 189, 248, 0.22); color: #dff4ff; }
+  .seg button small { color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .phone-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .phone-row { background: rgba(9, 13, 22, 0.55); border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; }
+  .phone-row-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+  .phone-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 650; }
+  .phone-row-sub { font-size: 12px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+  .phone-rate { font-family: var(--mono); font-size: 12.5px; color: #bae6fd; white-space: nowrap; }
+  .grid-auto { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-top: 10px; }
+  .meter { height: 8px; border-radius: 5px; background: var(--panel-alt); border: 1px solid var(--border); overflow: hidden; margin-top: 8px; }
+  .meter > i { display: block; height: 100%; background: var(--ok); }
+  .meter.warn > i { background: var(--warn); }
+  .meter.crit > i { background: var(--danger); }
+  .card.crit { border-color: var(--danger-border); }
+  .up-list { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: 12px; }
+  .up-row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .holddown-banner { margin: 0; font-weight: 650; }
+
   #toast {
     position: fixed;
     right: 18px;
@@ -743,6 +780,18 @@
 </header>
 
 <main>
+  <!-- 0a. Gateway hold-down: phone link lost, connections held open -->
+  <div class="status-banner warn holddown-banner" id="holddown-banner" style="display:none" role="status" aria-live="polite"></div>
+
+  <!-- 0. Health: warnings from /api/status plus optional power / hold-down / bond-mode objects -->
+  <section class="card health-card" id="health-card" style="display:none" aria-live="polite">
+    <div class="health-head">
+      <h3 class="card-title">Health <span class="badge badge-muted" id="health-badge">OK</span></h3>
+      <div class="health-chips" id="health-chips"></div>
+    </div>
+    <div class="health-list" id="health-list"></div>
+  </section>
+
   <!-- 1. Hero Status & Primary Action Card -->
   <section class="card hero-card" id="hero-card">
     <div class="hero-top">
@@ -775,7 +824,132 @@
     </div>
   </section>
 
+  <!-- 1b. Phones & bonding mode (per-phone live rates, why each phone gets traffic) -->
+  <section class="card" id="bond-card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" style="margin:0">Phones &amp; Bonding <span class="badge badge-warn">Pro</span> <span class="badge badge-warn" id="bond-spill-badge" style="display:none">Spilling</span></h2>
+        <p class="card-desc" id="bond-desc">How new connections are shared between connected phones.</p>
+      </div>
+      <div class="seg" id="bond-seg" role="radiogroup" aria-label="Bonding mode">
+        <button type="button" role="radio" data-bond="off">Off</button>
+        <button type="button" role="radio" data-bond="auto">Auto<small>recommended</small></button>
+        <button type="button" role="radio" data-bond="spread">Spread</button>
+      </div>
+    </div>
+    <div class="phone-rows" id="bond-phones"></div>
+  </section>
+
+  <!-- 1c. Laptop power + DNS (each shown only when the daemon reports it) -->
+  <section class="grid-auto" id="power-dns-row">
+    <div class="card" id="power-card" style="display:none">
+      <div class="card-head" style="margin-bottom:0">
+        <h2 class="card-title" style="margin:0">Laptop Power</h2>
+        <span class="badge badge-muted" id="power-badge">--</span>
+      </div>
+      <div id="power-body"></div>
+    </div>
+    <div class="card" id="dnsstats-card" style="display:none">
+      <div class="card-head" style="margin-bottom:0">
+        <h2 class="card-title" style="margin:0">Encrypted DNS</h2>
+        <span class="badge badge-muted" id="dnsstats-badge">--</span>
+      </div>
+      <div id="dnsstats-body"></div>
+    </div>
+  </section>
+
   <!-- 2. 3-Step First-Time Setup Card -->
+  <!-- ui-slot:resume -->
+  <div id="resume-line" class="muted" style="font-size:12px;margin:4px 0;display:none"></div>
+  <!-- /ui-slot:resume -->
+  <!-- ui-slot:smooth -->
+  <section class="card" id="smooth-card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" style="margin:0">Smooth Mode <span class="badge badge-muted" id="smooth-badge">--</span></h2>
+        <p class="card-desc" id="smooth-desc">Keeps calls, games and browsing snappy while the TV streams or a download runs, by shaping traffic just below what the phone link can carry.</p>
+      </div>
+      <div class="seg" id="smooth-seg" role="radiogroup" aria-label="Smooth mode">
+        <button type="button" role="radio" data-smooth="off">Off</button>
+        <button type="button" role="radio" data-smooth="auto">Auto</button>
+      </div>
+    </div>
+    <div class="card-desc" id="smooth-body"></div>
+  </section>
+  <!-- /ui-slot:smooth -->
+  <!-- ui-slot:failover -->
+  <section id="failover-section" style="display:none">
+    <div class="card" id="failover-card">
+      <div class="card-head" style="margin-bottom:0">
+        <h2 class="card-title" style="margin:0">Backup Internet (Failover)</h2>
+        <span class="badge badge-muted" id="failover-badge">--</span>
+      </div>
+      <p class="card-desc">If no phone comes back within the hold-down, TetherX turns on a backup (phone USB tethering, an existing uplink, or a named NetworkManager connection) and switches back once TetherX is healthy.</p>
+      <div id="failover-body"></div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="sm primary" id="failover-toggle" type="button">Turn on</button>
+        <button class="sm" id="failover-test" type="button">Test (dry run)</button>
+      </div>
+      <pre id="failover-plan" style="display:none;white-space:pre-wrap;margin-top:10px"></pre>
+    </div>
+  </section>
+  <!-- /ui-slot:failover -->
+  <!-- ui-slot:data -->
+  <section class="card" id="budget-card" style="display:none">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" style="margin:0">Data Budget <span class="badge badge-muted" id="budget-badge">--</span></h2>
+        <p class="card-desc" id="budget-desc">Usage this cycle per phone and per hotspot device, counted on this laptop.</p>
+      </div>
+    </div>
+    <div id="budget-rows"></div>
+    <div style="margin-top:12px">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px">Last 31 days (all phones)</div>
+      <div id="budget-chart" style="display:flex;align-items:flex-end;gap:2px;height:64px;border-bottom:1px solid var(--border)"></div>
+    </div>
+    <form id="budget-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12px;font-size:13px">
+      <select id="budget-target" aria-label="Phone or device"></select>
+      <label>Cap GB <input id="budget-cap" type="number" min="0" step="0.1" style="width:6em"></label>
+      <label>Reset day <input id="budget-day" type="number" min="1" max="31" style="width:4em"></label>
+      <select id="budget-action" aria-label="When over budget">
+        <option value="warn">Warn only</option><option value="pause">Pause device</option><option value="throttle_kbit">Throttle</option>
+      </select>
+      <label id="budget-kbit-l">kbit/s <input id="budget-kbit" type="number" min="64" step="64" style="width:6em"></label>
+      <button type="submit" class="sm">Save</button>
+      <label style="margin-left:auto"><input type="checkbox" id="budget-clients"> Count hotspot devices</label>
+    </form>
+    <div id="budget-msg" style="font-size:12px;color:var(--muted);margin-top:6px"></div>
+  </section>
+  <!-- /ui-slot:data -->
+  <!-- ui-slot:signal -->
+  <section id="signal-section" hidden>
+    <div class="card" id="signal-card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" style="margin:0">Signal coach</h2>
+          <p class="card-desc">Cell signal, heat and placement tips from each phone (updates every ~15 s).</p>
+        </div>
+        <span class="badge badge-muted" id="signal-badge">--</span>
+      </div>
+      <div id="signal-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:10px"></div>
+    </div>
+  </section>
+  <!-- /ui-slot:signal -->
+  <!-- ui-slot:latency -->
+  <section class="card" id="lat-card">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" style="margin:0">Lag test <span class="badge badge-muted" id="lat-badge">--</span></h2>
+        <p class="card-desc">Measures how much lag (ping) grows while the phone link is busy downloading and uploading &mdash; bufferbloat. Uses up to 100 MB of phone data and about 25 s.</p>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="sm primary" id="lat-start" type="button">Run lag test</button>
+        <button class="sm" id="lat-stop" type="button" style="display:none">Stop</button>
+      </div>
+    </div>
+    <div class="card-desc" id="lat-body"></div>
+  </section>
+  <!-- /ui-slot:latency -->
   <section id="setup-section">
     <div class="card" id="setup-card">
       <div class="card-head">
@@ -1488,6 +1662,7 @@
       const rtt = connected ? `${Number((session && session.rtt_ms) || device.rtt_ms || 0).toFixed(2)} ms` : "--";
       const rx = (session && session.rx_bytes) || device.rx_bytes || 0;
       const tx = (session && session.tx_bytes) || device.tx_bytes || 0;
+      const rate = connected ? (data.phone_rates || {})[serial] : null;
 
       const actions = connected
         ? `${isPrimary ? `<span class="badge badge-ok">PRIMARY</span>` : `<button type="button" class="sm primary" data-act="primary" data-serial="${esc(serial)}">Set Primary</button>`}
@@ -1501,7 +1676,7 @@
         <td class="mono">${esc(mode)}</td>
         <td class="mono"><div>${esc(ip4)}</div>${ip6 ? `<div style="color:var(--muted)">${esc(ip6)}</div>` : ""}</td>
         <td class="mono">${esc(rtt)}</td>
-        <td class="mono">${fmtBytes(rx)} / ${fmtBytes(tx)}</td>
+        <td class="mono">${rate ? `<div style="color:#bae6fd">&darr; ${fmtMbps(rate.rx_mbps)} &uarr; ${fmtMbps(rate.tx_mbps)} Mbps</div>` : ""}<div>${fmtBytes(rx)} / ${fmtBytes(tx)}</div></td>
         <td>${actions}</td>
       </tr>`;
     }).join("");
@@ -1545,6 +1720,187 @@
       </tr>`;
     }).join("");
   }
+
+  const BOND_DESC = {
+    off: "Primary phone only. Other connected phones stay ready as instant failover.",
+    auto: "Primary phone carries traffic; new sites spill to other phones only when it is saturated or unhealthy.",
+    spread: "New connections spread across every phone, more to the faster one, so speeds add up. One connection still runs at one phone's speed."
+  };
+  let bondBusy = false;
+
+  function bondModeOf(data) {
+    const m = String(data.bond_mode || "").toLowerCase();
+    if (m === "off" || m === "auto" || m === "spread") return m;
+    return data.bonding ? "spread" : "off";
+  }
+
+  function fmtMbps(v) {
+    const n = Number(v) || 0;
+    return n >= 10 ? n.toFixed(0) : n.toFixed(n >= 1 ? 1 : 2);
+  }
+
+  function fmtAgo(iso) {
+    const t = Date.parse(iso || "");
+    if (!t) return "";
+    const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return "just now";
+    if (s < 3600) return Math.round(s / 60) + " min ago";
+    if (s < 86400) return Math.round(s / 3600) + " h ago";
+    return new Date(t).toLocaleString();
+  }
+
+  function fmtDur(sec) {
+    sec = Math.round(Number(sec) || 0);
+    if (sec <= 0) return "";
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+    return h ? `${h}h ${String(m).padStart(2, "0")}m` : `${m} min`;
+  }
+
+  function renderBonding(data) {
+    const mode = bondModeOf(data);
+    if (!bondBusy) {
+      for (const b of $("bond-seg").querySelectorAll("button[data-bond]")) {
+        const on = b.dataset.bond === mode;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-checked", on ? "true" : "false");
+      }
+    }
+    $("bond-spill-badge").style.display = data.bond_spilling ? "" : "none";
+    const phones = (data.sessions || []).filter((s) => s.connected);
+    $("bond-desc").textContent = (BOND_DESC[mode] || "") + (phones.length < 2 ? " Connect a second phone to add its speed." : "");
+    const why = data.bond_why || {};
+    const rates = data.phone_rates || {};
+    const load = data.bond_load || {};
+    const share = data.bond_share || {};
+    const sticky = data.bond_sticky_sites || {};
+    const health = data.bond_health || {};
+    if (!phones.length) {
+      $("bond-phones").innerHTML = `<div class="empty">No phones connected.</div>`;
+      return;
+    }
+    $("bond-phones").innerHTML = phones.map((s) => {
+      const r = rates[s.serial];
+      const h = health[s.serial];
+      const w = why[s.serial] || "";
+      const parts = [];
+      if (h) parts.push(`health ${Math.round((h.health || 0) * 100)}%` + (h.drops ? `, ${h.drops} drop${h.drops === 1 ? "" : "s"}/10m` : ""));
+      if (load[s.serial] != null) parts.push(`${load[s.serial]} open`);
+      if (mode !== "off" && share[s.serial] != null) parts.push(`share ${Math.round(share[s.serial] * 100)}%`);
+      if (sticky[s.serial]) parts.push(`${sticky[s.serial]} sticky sites`);
+      const tKind = String(s.transport || "adb").toLowerCase();
+      const tBadge = tKind === "wifi" ? "badge-wifi" : tKind === "aoa" ? "badge-aoa" : "badge-adb";
+      return `<div class="phone-row">
+        <div class="phone-row-top">
+          <span class="phone-row-name">${esc(s.device_name || s.serial)}
+            <span class="badge ${tBadge}">${esc(fmtTransport(s.transport))}</span>
+            ${data.primary === s.serial ? `<span class="badge badge-ok">Primary</span>` : ""}
+            ${/^spill/i.test(w) ? `<span class="badge badge-warn">Spill</span>` : ""}</span>
+          <span class="phone-rate">${r ? `&darr; ${fmtMbps(r.rx_mbps)} &uarr; ${fmtMbps(r.tx_mbps)} Mbps` : "-- Mbps"}</span>
+        </div>
+        ${parts.length ? `<div class="phone-row-sub mono">${esc(parts.join(" · "))}</div>` : ""}
+        ${w ? `<div class="phone-row-sub">${esc(w)}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+
+  function renderPower(data) {
+    const p = data.power;
+    const card = $("power-card");
+    if (!p || typeof p !== "object") { card.style.display = "none"; return; }
+    card.style.display = "";
+    const pct = Number(p.battery_pct);
+    const known = p.has_battery && pct >= 0;
+    const low = known && pct < 20;
+    const badge = $("power-badge");
+    let state;
+    if (!p.has_battery) state = "AC power (no battery)";
+    else if (p.charging) state = "Charging";
+    else if (p.on_battery) state = "On battery";
+    else state = "Plugged in";
+    badge.textContent = known ? `${pct}% · ${state}` : state;
+    badge.className = "badge " + (low ? "badge-danger" : p.on_battery ? "badge-warn" : "badge-ok");
+    card.classList.toggle("crit", low && !p.charging);
+    let html = "";
+    if (known) {
+      html += `<div class="meter ${low ? "crit" : pct < 40 ? "warn" : ""}"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
+      const left = fmtDur(p.time_left_s);
+      if (left) html += `<div class="phone-row-sub">${esc(left)} ${p.charging ? "to full" : "left"}</div>`;
+    }
+    let cls, msg;
+    if (p.inhibit_error) { cls = "err"; msg = `Cannot keep laptop awake: ${p.inhibit_error}`; }
+    else if (p.supported === false) { cls = "info"; msg = "Keep-awake is not supported on this system."; }
+    else if (p.keep_awake === false) { cls = "info"; msg = "Keep-awake is off in settings — the laptop may sleep and drop the tether."; }
+    else if (p.inhibiting) { cls = "ok"; msg = "Keeping laptop awake" + (p.reason ? ` — ${p.reason}` : ""); }
+    else { cls = "info"; msg = "Laptop may sleep" + (p.reason ? ` — ${p.reason}` : ""); }
+    if (low && p.on_battery) { cls = "err"; msg += ` · battery low (${pct}%), plug in to keep sharing.`; }
+    html += `<div class="status-banner ${cls}" style="margin:10px 0 0"><span>${esc(msg)}</span></div>`;
+    const stats = [];
+    if (p.last_resume) stats.push(["Last wake", fmtAgo(p.last_resume) + (p.resumes ? ` (${p.resumes}×)` : "")]);
+    if (p.last_sleep) stats.push(["Last sleep", fmtAgo(p.last_sleep)]);
+    if (p.sessions != null) stats.push(["Phone sessions", String(p.sessions)]);
+    if (stats.length) html += `<div class="stat-grid">${stats.map(([k, v]) => `<div class="mini-stat"><div class="mini-stat-k">${esc(k)}</div><div class="mini-stat-v">${esc(v)}</div></div>`).join("")}</div>`;
+    $("power-body").innerHTML = html;
+  }
+
+  function renderDNSStats(data) {
+    const d = data.dns_stats;
+    const card = $("dnsstats-card");
+    if (!d || typeof d !== "object") { card.style.display = "none"; return; }
+    card.style.display = "";
+    const badge = $("dnsstats-badge");
+    badge.textContent = d.upstreams_down ? "Upstreams down" : d.failures ? `${d.failures} failures` : "Healthy";
+    badge.className = "badge " + (d.upstreams_down ? "badge-danger" : d.failures ? "badge-warn" : "badge-ok");
+    const stats = [
+      ["Cache hit ratio", d.hit_ratio != null ? Math.round(Number(d.hit_ratio) * 100) + "%" : "--"],
+      ["Queries", d.queries],
+      ["Stale served", d.stale_served],
+      ["Failures", d.failures],
+      ["Cached names", d.cache_entries],
+      ["Prefetch / merged", `${d.prefetches || 0} / ${d.coalesced || 0}`]
+    ].filter(([, v]) => v != null);
+    let html = `<div class="stat-grid">${stats.map(([k, v]) => `<div class="mini-stat"><div class="mini-stat-k">${esc(k)}</div><div class="mini-stat-v">${esc(v)}</div></div>`).join("")}</div>`;
+    const ups = Array.isArray(d.upstreams) ? d.upstreams : [];
+    if (ups.length) {
+      html += `<div class="up-list">` + ups.map((u) => {
+        const st = u.cooldown ? `<span class="badge badge-warn">cooldown</span>` : u.consecutive_failures ? `<span class="badge badge-warn">${esc(u.consecutive_failures)} fails</span>` : "";
+        return `<div class="up-row"><span>${esc(u.upstream)}</span><span>${u.samples ? Number(u.ewma_ms || 0).toFixed(0) + " ms" : "--"} <span style="color:var(--muted)">(${esc(u.samples || 0)})</span> ${st}</span></div>`;
+      }).join("") + `</div>`;
+    }
+    $("dnsstats-body").innerHTML = html;
+  }
+
+  // Hold-down: an explicit hold_down object if the daemon sends one, else the
+  // "gateway.holddown" warn-level health warning (total seconds in its title, start in since).
+  let holdDeadline = 0;
+  function holdDownDeadline(data) {
+    const h = data.hold_down;
+    if (h && typeof h === "object") {
+      if (h.active === false) return 0;
+      const left = [h.seconds_left, h.remaining_s, h.remaining_seconds, h.left_s].find((x) => x != null);
+      if (left != null) return Date.now() + Number(left) * 1000;
+      if (h.until) return Date.parse(h.until) || 0;
+    } else if (typeof h === "number" && h > 0) {
+      return Date.now() + h * 1000;
+    }
+    const w = (Array.isArray(data.warnings) ? data.warnings : []).find((x) => x && x.id === "gateway.holddown" && x.level === "warn");
+    if (!w) return 0;
+    const m = /(\d+)\s*s\b/.exec(w.title || "");
+    const since = Date.parse(w.since || "");
+    if (m && since) return since + Number(m[1]) * 1000;
+    return Date.now() + 1000;
+  }
+  function tickHoldDown() {
+    const el = $("holddown-banner");
+    if (!holdDeadline) { el.style.display = "none"; return; }
+    const left = Math.max(0, Math.ceil((holdDeadline - Date.now()) / 1000));
+    el.style.display = "";
+    el.textContent = `Phone link lost — holding connections (${left}s). Reconnect a phone to resume without dropping anything.`;
+  }
+  function renderHoldDown(data) {
+    holdDeadline = holdDownDeadline(data);
+    tickHoldDown();
+  }
+  setInterval(tickHoldDown, 1000);
 
   function renderConfig(cfg) {
     if (!cfg) return;
@@ -1606,8 +1962,79 @@
     }
   }
 
+  // Generic text for an optional status value: strings/numbers as-is, objects as
+  // their fields (a few known power / hold-down keys worded). Unknown shapes never throw.
+  function describeOptional(v) {
+    if (v == null || v === "") return "";
+    if (typeof v === "boolean") return v ? "on" : "off";
+    if (typeof v !== "object") return String(v);
+    if (Array.isArray(v)) return v.map(describeOptional).filter(Boolean).join(", ");
+    const order = ["active", "mode", "on_battery", "battery_pct", "seconds_left", "inhibiting"];
+    const keys = Object.keys(v).sort((a, b) => {
+      const ia = order.indexOf(a), ib = order.indexOf(b);
+      if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    const parts = [];
+    for (const k of keys) {
+      const x = v[k];
+      if (k === "on_battery" && typeof x === "boolean") parts.push(x ? "on battery" : "on AC power");
+      else if (k === "battery_pct" && x != null) parts.push(`battery ${x}%`);
+      else if (k === "inhibiting" && typeof x === "boolean") { if (x) parts.push("inhibiting sleep"); }
+      else if (k === "active" && typeof x === "boolean") parts.push(x ? "active" : "inactive");
+      else if (k === "seconds_left" && x != null) parts.push(`${x}s left`);
+      else if (k === "mode") parts.push(describeOptional(x));
+      else if (x != null && typeof x !== "object") parts.push(`${k}=${x}`);
+    }
+    return parts.filter(Boolean).join(", ");
+  }
+
+  function renderHealth(data) {
+    const card = $("health-card");
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    const chips = [];
+    const chip = (label, val, cls) => {
+      const text = describeOptional(val);
+      if (text) chips.push(`<span class="badge ${cls}" title="${esc(label)}">${esc(label)}: ${esc(text)}</span>`);
+    };
+    const power = data.power;
+    if (power && typeof power === "object" && power.has_battery && power.battery_pct >= 0) {
+      const low = power.battery_pct < 20;
+      chip("Battery", `${power.battery_pct}%${power.charging ? " charging" : power.on_battery ? " on battery" : ""}`,
+        low ? "badge-danger" : power.on_battery ? "badge-warn" : "badge-muted");
+    }
+    if (data.bond_mode) chip("Bonding", data.bond_mode + (data.bond_spilling ? " (spilling)" : ""), data.bond_spilling ? "badge-warn" : "badge-muted");
+    if (data.version) chip("Version", data.version, "badge-muted");
+    if (!warnings.length && !chips.length) {
+      card.style.display = "none";
+      return;
+    }
+    card.style.display = "";
+    $("health-chips").innerHTML = chips.join("");
+    const worst = warnings.some((w) => w.level === "crit") ? "crit" : warnings.some((w) => w.level === "warn") ? "warn" : warnings.length ? "info" : "";
+    const badge = $("health-badge");
+    badge.textContent = worst === "crit" ? "Action needed" : worst === "warn" ? "Warning" : worst === "info" ? "Info" : "OK";
+    badge.className = "badge " + (worst === "crit" ? "badge-danger" : worst === "warn" ? "badge-warn" : worst === "info" ? "badge-muted" : "badge-ok");
+    card.style.borderColor = worst === "crit" ? "var(--danger-border)" : worst === "warn" ? "var(--warn-border)" : "";
+    $("health-list").innerHTML = warnings.map((w) => {
+      const cls = w.level === "crit" ? "err" : w.level === "warn" ? "warn" : "info";
+      const fix = w.fix ? `<div class="cmd-box"><code>${esc(w.fix)}</code><button type="button" class="sm" data-copy="${esc(w.fix)}">Copy</button></div>` : "";
+      return `<div class="status-banner ${cls} health-item" data-id="${esc(w.id)}">
+        <span class="health-title">${esc(w.title || w.id)}</span>
+        ${w.detail ? `<span class="health-detail">${esc(w.detail)}</span>` : ""}
+        ${fix}
+      </div>`;
+    }).join("");
+  }
+
+  $("health-list").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-copy]");
+    if (btn) copyText(btn.dataset.copy, "fix command");
+  });
+
   function applyTelemetry(data) {
     lastState = data;
+    try { renderHealth(data); } catch (_) {}
     $("kpi-rx").textContent = `${Number(data.rx_mbps || 0).toFixed(2)} Mbps`;
     $("kpi-tx").textContent = `${Number(data.tx_mbps || 0).toFixed(2)} Mbps`;
     $("kpi-rx-total").textContent = `${fmtBytes(data.total_rx_bytes)} total`;
@@ -1624,6 +2051,10 @@
     renderRouting(data);
     renderChart(data.rx_mbps, data.tx_mbps);
     renderDevices(data);
+    renderBonding(data);
+    try { renderPower(data); } catch (_) {}
+    try { renderDNSStats(data); } catch (_) {}
+    try { renderHoldDown(data); } catch (_) {}
     renderFlows(data.flows);
     renderDNS(data.dns_logs);
     renderConfig(data.config);
@@ -1925,6 +2356,35 @@
     }
   });
 
+  $("bond-seg").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-bond]");
+    if (!btn || bondBusy) return;
+    const mode = btn.dataset.bond;
+    const prev = lastState ? bondModeOf(lastState) : "";
+    if (mode === prev) return;
+    const mark = (m) => {
+      for (const b of $("bond-seg").querySelectorAll("button[data-bond]")) {
+        b.classList.toggle("active", b.dataset.bond === m);
+        b.setAttribute("aria-checked", b.dataset.bond === m ? "true" : "false");
+      }
+    };
+    mark(mode);
+    bondBusy = true;
+    try {
+      // Older daemons (no bond_mode in status) only understand {"enabled": bool}.
+      const legacy = lastState && !lastState.bond_mode;
+      const updated = await postJSON("/api/bonding", legacy ? { enabled: mode !== "off" } : { mode });
+      bondBusy = false;
+      if (updated && updated.sessions) applyTelemetry(updated);
+      toast(mode === "off" ? "Bonding off: primary phone only" : mode === "auto" ? "Bonding auto: spill to other phones when the primary is busy" : "Bonding spread: new connections use all phones");
+    } catch (err) {
+      mark(prev);
+      toast("Bonding change failed: " + err.message);
+    } finally {
+      bondBusy = false;
+    }
+  });
+
   $("mode-toggle").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-mode]");
     if (!btn) return;
@@ -2026,6 +2486,362 @@
   refreshWirelessPeers();
   connectWS();
 })();
+// js-slot:resume
+(function () {
+  var el = document.getElementById("resume-line");
+  function show(r) {
+    if (!el || !r) return;
+    el.style.display = "";
+    el.textContent = r.enabled
+      ? "Session resume on \u00b7 parked " + r.parked_streams + " stream(s) in " + r.parked_sessions +
+        " session(s) \u00b7 resumed " + r.resumed_total + " \u00b7 expired " + r.expired_total
+      : "Session resume off";
+  }
+  function poll() {
+    fetch("/api/status").then(function (r) { return r.json(); })
+      .then(function (d) { show(d.resume); }).catch(function () {});
+  }
+  poll();
+  setInterval(poll, 5000);
+})();
+// /js-slot:resume
+// js-slot:smooth
+(() => {
+  const el = (id) => document.getElementById(id);
+  let busy = false;
+  const mbit = (k) => (k / 1000).toFixed(k >= 100000 ? 0 : 1);
+  const STATE = {
+    off: "Off: no shaping.", learning: "Learning the link's normal latency.", idle: "Idle: link quiet.",
+    steady: "Steady: latency normal.", ramp: "Raising the limit: link has room.", bloat: "Lag spike seen: limit lowered.",
+    settling: "Letting queues drain.", hold: "Latency high but not from this traffic: holding.",
+    error: "Shaping failed and was removed; traffic flows normally.", unavailable: "Needs the system-wide TUN (tetherx0)."
+  };
+  function render(q) {
+    if (!q) return;
+    const mode = q.mode === "auto" ? "auto" : "off";
+    if (!busy) {
+      for (const b of el("smooth-seg").querySelectorAll("button[data-smooth]")) {
+        const on = b.dataset.smooth === mode;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-checked", on ? "true" : "false");
+      }
+    }
+    const badge = el("smooth-badge");
+    badge.textContent = mode === "auto" ? (q.state || "on") : "off";
+    badge.className = "badge " + (q.state === "error" ? "badge-danger" : q.state === "bloat" || q.state === "hold" ? "badge-warn" : mode === "auto" ? "badge-ok" : "badge-muted");
+    const parts = [STATE[q.state] || ""];
+    if (mode === "auto" && q.down_kbit) parts.push(`Limit ${mbit(q.down_kbit)}\u2193 / ${mbit(q.up_kbit)}\u2191 Mbit/s.`);
+    if (mode === "auto" && q.rtt_now_ms) parts.push(`Latency ${Math.round(q.rtt_now_ms)} ms (normal ${Math.round(q.rtt_baseline_ms)} ms).`);
+    if (q.error) parts.push(q.error);
+    el("smooth-body").textContent = parts.filter(Boolean).join(" ");
+  }
+  async function refresh() {
+    try { render(await fetch("/api/qos").then((r) => r.json())); } catch (_) {}
+  }
+  el("smooth-seg").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-smooth]");
+    if (!b || busy) return;
+    busy = true;
+    try {
+      const res = await fetch("/api/qos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: b.dataset.smooth }) });
+      const q = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(q.error || "HTTP " + res.status);
+      busy = false;
+      render(q);
+    } catch (e) {
+      el("smooth-body").textContent = "Could not change Smooth mode: " + e.message;
+    } finally {
+      busy = false;
+    }
+  });
+  refresh();
+  setInterval(refresh, 3000);
+})();
+// /js-slot:smooth
+// js-slot:failover
+(function () {
+  const el = (id) => document.getElementById(id);
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  let enabled = false;
+  function render(st) {
+    const sec = el("failover-section");
+    if (!sec) return;
+    if (!st) { sec.style.display = "none"; return; }
+    sec.style.display = "";
+    enabled = !!st.enabled;
+    const badge = el("failover-badge");
+    const label = !st.enabled ? "Off" : st.state === "active" ? "Active" : st.state === "probing" ? "Trying backup" : st.state === "restoring" ? "Switching back" : "Standby";
+    badge.textContent = label;
+    badge.className = "badge " + (!st.enabled ? "badge-muted" : st.state === "active" ? "badge-warn" : st.last_error ? "badge-danger" : "badge-ok");
+    const rows = [];
+    if (st.backend) rows.push(["Using", st.backend + (st.iface ? " on " + st.iface : "")]);
+    if (st.order && st.order.length) rows.push(["Order", st.order.join(" → ")]);
+    if (st.failovers) rows.push(["Failovers", String(st.failovers)]);
+    let html = rows.length ? `<div class="stat-grid">${rows.map(([k, v]) => `<div class="mini-stat"><div class="mini-stat-k">${esc(k)}</div><div class="mini-stat-v">${esc(v)}</div></div>`).join("")}</div>` : "";
+    if (st.last_error) html += `<div class="status-banner err" style="margin:10px 0 0"><span>${esc(st.last_error)}</span></div>`;
+    el("failover-body").innerHTML = html;
+    el("failover-toggle").textContent = st.enabled ? "Turn off" : "Turn on";
+  }
+  function post(body) {
+    return fetch("/api/failover", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then((r) => r.json());
+  }
+  function refresh() {
+    fetch("/api/failover").then((r) => r.json()).then((d) => render(d && d.status)).catch(() => {});
+  }
+  document.addEventListener("click", (ev) => {
+    const id = ev.target && ev.target.id;
+    if (id === "failover-toggle") post({enabled: !enabled}).then((d) => render(d && d.status)).catch(() => {});
+    if (id === "failover-test") post({action: "test"}).then((d) => {
+      render(d && d.status);
+      const pre = el("failover-plan");
+      const plan = (d && d.plan) || [];
+      pre.textContent = "Dry run (nothing changed):\n" + (plan.length ? plan.map((p, i) => `${i + 1}. ${p.backend} — ${p.usable ? "usable" : "SKIP: " + p.error}` + (p.steps || []).map((s) => "\n   - " + s).join("")).join("\n") : "no backups configured");
+      pre.style.display = "";
+    }).catch(() => {});
+  });
+  refresh();
+  setInterval(refresh, 5000);
+})();
+// /js-slot:failover
+// js-slot:data
+(() => {
+  const el = (id) => document.getElementById(id);
+  const card = el("budget-card");
+  if (!card) return;
+  let rep = null;
+  const fmt = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(0) + " KB";
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  function render(r) {
+    rep = r;
+    card.style.display = "";
+    const rows = el("budget-rows");
+    rows.innerHTML = "";
+    let worst = 0;
+    for (const e of r.entities) {
+      const pct = e.cap_bytes ? Math.min(100, e.pct) : 0;
+      worst = Math.max(worst, e.cap_bytes ? e.pct : 0);
+      const color = e.level >= 100 ? "var(--danger)" : e.level >= 80 ? "var(--warn)" : "var(--ok)";
+      const capTxt = e.cap_bytes ? " of " + fmt(e.cap_bytes) + " (" + e.pct.toFixed(0) + "%)" : "";
+      const enf = e.enforced ? ' <span class="badge badge-danger">' + esc(e.enforced) + "</span>" : "";
+      const div = document.createElement("div");
+      div.style.cssText = "margin:6px 0";
+      div.innerHTML = '<div style="display:flex;justify-content:space-between;font-size:13px;gap:8px">' +
+        "<span>" + esc(e.name) + ' <small style="color:var(--muted)">' + esc(e.kind) + (e.ips && e.ips.length ? " " + esc(e.ips.join(",")) : "") + "</small>" + enf + "</span>" +
+        "<span>" + fmt(e.bytes) + capTxt + ' <small style="color:var(--muted)">resets ' + esc(e.cycle_end) + "</small> " +
+        '<button type="button" class="sm" data-budget-reset="' + esc(e.key) + '">Reset</button></span></div>' +
+        '<div style="height:6px;background:var(--panel-alt);border-radius:3px;overflow:hidden"><div style="height:100%;width:' +
+        (e.cap_bytes ? pct : 0) + "%;background:" + color + '"></div></div>';
+      rows.appendChild(div);
+    }
+    const badge = el("budget-badge");
+    badge.textContent = worst > 0 ? worst.toFixed(0) + "% max" : (r.enabled ? "On" : "Off");
+    badge.className = "badge " + (worst >= 100 ? "badge-danger" : worst >= 80 ? "badge-warn" : "badge-muted");
+    el("budget-desc").textContent = r.count_clients
+      ? (r.nft_error ? "Hotspot device counting failed: " + r.nft_error : "Per phone, per hotspot device, and this laptop (phones minus devices).")
+      : "Per phone. Turn on \u201cCount hotspot devices\u201d to split out the TV and other Wi-Fi devices.";
+    const chart = el("budget-chart");
+    chart.innerHTML = "";
+    const max = Math.max(1, ...r.days.map((d) => d.total));
+    for (const d of r.days) {
+      const b = document.createElement("div");
+      b.title = d.date + ": " + fmt(d.total);
+      b.style.cssText = "flex:1;min-height:1px;background:var(--accent);opacity:.75;height:" + Math.round((d.total / max) * 100) + "%";
+      chart.appendChild(b);
+    }
+    const sel = el("budget-target");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    for (const e of r.entities) {
+      if (e.kind === "laptop") continue;
+      const o = document.createElement("option");
+      o.value = e.key;
+      o.textContent = e.name + " (" + e.kind + ")";
+      sel.appendChild(o);
+    }
+    if (prev) sel.value = prev;
+    el("budget-clients").checked = !!r.count_clients;
+    fillForm();
+  }
+  function fillForm() {
+    if (!rep) return;
+    const e = rep.entities.find((x) => x.key === el("budget-target").value);
+    if (!e) return;
+    el("budget-cap").value = e.cap_bytes ? +(e.cap_bytes / 1e9).toFixed(3) : "";
+    el("budget-day").value = e.reset_day || "";
+    const isClient = e.kind === "client";
+    el("budget-action").style.display = isClient ? "" : "none";
+    el("budget-kbit-l").style.display = isClient ? "" : "none";
+    if (isClient) {
+      const c = (rep.config.clients || []).find((c) => "client:" + (c.mac || c.ip) === e.key);
+      el("budget-action").value = (c && c.action) || "warn";
+      el("budget-kbit").value = (c && c.throttle_kbit) || "";
+    }
+  }
+  async function load() {
+    try {
+      const r = await fetch("/api/budget");
+      if (r.ok) render(await r.json());
+    } catch (_) {}
+  }
+  async function post(path, body) {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    render(j);
+  }
+  el("budget-target").addEventListener("change", fillForm);
+  el("budget-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!rep) return;
+    const key = el("budget-target").value;
+    const cfg = JSON.parse(JSON.stringify(rep.config));
+    const cap = parseFloat(el("budget-cap").value) || 0;
+    const day = parseInt(el("budget-day").value, 10) || 0;
+    if (key.startsWith("phone:")) {
+      const serial = key.slice(6);
+      cfg.phones = cfg.phones || {};
+      cfg.phones[serial] = Object.assign(cfg.phones[serial] || {}, {cap_gb: cap, reset_day: day});
+    } else if (key.startsWith("client:")) {
+      const id = key.slice(7);
+      cfg.clients = cfg.clients || [];
+      let c = cfg.clients.find((c) => (c.mac || c.ip) === id);
+      if (!c) {
+        const e = rep.entities.find((x) => x.key === key);
+        c = id.includes(":") ? {name: e ? e.name : id, mac: id} : {name: id, ip: id};
+        cfg.clients.push(c);
+      }
+      Object.assign(c, {cap_gb: cap, reset_day: day, action: el("budget-action").value,
+        throttle_kbit: parseInt(el("budget-kbit").value, 10) || 0});
+    }
+    try { await post("/api/budget", cfg); el("budget-msg").textContent = "Saved."; }
+    catch (e) { el("budget-msg").textContent = "Error: " + e.message; }
+  });
+  el("budget-clients").addEventListener("change", async (ev) => {
+    if (!rep) return;
+    const cfg = JSON.parse(JSON.stringify(rep.config));
+    cfg.count_clients = ev.target.checked;
+    try { await post("/api/budget", cfg); el("budget-msg").textContent = ""; }
+    catch (e) { el("budget-msg").textContent = "Error: " + e.message; }
+  });
+  el("budget-rows").addEventListener("click", async (ev) => {
+    const key = ev.target.getAttribute && ev.target.getAttribute("data-budget-reset");
+    if (!key || !confirm("Reset this cycle's usage for " + key + "?")) return;
+    try { await post("/api/budget/reset", {key}); } catch (e) { el("budget-msg").textContent = "Error: " + e.message; }
+  });
+  load();
+  setInterval(load, 15000);
+})();
+// /js-slot:data
+// js-slot:signal
+(() => {
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const qClass = (q) => (q < 0 ? "badge-muted" : q >= 50 ? "badge-ok" : q >= 25 ? "badge-warn" : "badge-danger");
+  const thermal = ["none", "light", "moderate", "severe", "critical", "emergency", "shutdown"];
+  const spark = (h) => {
+    if (!h || h.length < 2) return "";
+    const w = 120, ht = 24, n = h.length;
+    const pts = h.map((q, i) => `${((i / (n - 1)) * w).toFixed(1)},${(ht - (q / 100) * ht).toFixed(1)}`).join(" ");
+    return `<svg width="${w}" height="${ht}" viewBox="0 0 ${w} ${ht}" aria-label="quality history"><polyline fill="none" stroke="currentColor" stroke-width="1.5" points="${pts}"/></svg>`;
+  };
+  const radio = (c) => {
+    if (!c) return "no radio data";
+    const p = [];
+    if (c.rat) p.push(c.rat.toUpperCase() + (c.nr_state && c.nr_state !== "none" ? ` (5G ${c.nr_state.toUpperCase()})` : ""));
+    if (c.band) p.push(c.band);
+    if (c.nr_rsrp != null) p.push(`5G RSRP ${c.nr_rsrp} dBm`);
+    if (c.nr_sinr != null) p.push(`5G SINR ${c.nr_sinr} dB`);
+    if (c.rsrp != null) p.push(`RSRP ${c.rsrp} dBm`);
+    if (c.sinr != null) p.push(`SINR ${c.sinr} dB`);
+    if (c.pci != null) p.push(`PCI ${c.pci}`);
+    if (c.carrier) p.push(c.carrier);
+    return p.join(" · ");
+  };
+  function render(data) {
+    const sig = (data && data.signal) || {};
+    const serials = Object.keys(sig).sort();
+    el("signal-section").hidden = serials.length === 0;
+    if (!serials.length) return;
+    const worst = Math.min(...serials.map((s) => (sig[s].quality < 0 ? 101 : sig[s].quality)));
+    const badge = el("signal-badge");
+    badge.className = "badge " + qClass(worst > 100 ? -1 : worst);
+    badge.textContent = worst > 100 ? "no signal data" : `weakest ${worst}/100`;
+    el("signal-body").innerHTML = serials.map((s) => {
+      const p = sig[s];
+      const name = p.name || s;
+      const primary = data.primary === s ? ' <span class="badge badge-muted">primary</span>' : "";
+      const trend = p.trend === "rising" ? " ↑" : p.trend === "falling" ? " ↓" : "";
+      const heat = [];
+      if (p.battery_temp_c != null) heat.push(`battery ${Number(p.battery_temp_c).toFixed(1)}°C`);
+      if (p.charging != null) heat.push(p.charging ? "plugged in" : "on battery");
+      if (p.battery_pct > 0) heat.push(`${p.battery_pct}%`);
+      if (p.thermal_status != null && p.thermal_status > 0) heat.push(`thermal ${thermal[p.thermal_status] || p.thermal_status}`);
+      const advice = (p.advice || []).map((a) => `<li>${esc(a)}</li>`).join("");
+      return `<div class="card" style="padding:12px 14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <strong>${esc(name)}${primary}</strong>
+          <span class="badge ${qClass(p.quality)}">${p.quality < 0 ? "?" : p.quality}/100 ${esc(p.quality_label)}${trend}</span>
+        </div>
+        <div style="color:var(--muted);font-size:12px;margin-top:6px">${esc(radio(p.cell))}</div>
+        <div style="color:var(--muted);font-size:12px;margin-top:2px">${esc(heat.join(" · "))}</div>
+        <div style="color:var(--muted);margin-top:6px">${spark(p.history)}</div>
+        ${advice ? `<ul style="margin:6px 0 0 18px;padding:0;font-size:13px">${advice}</ul>` : ""}
+      </div>`;
+    }).join("");
+  }
+  const poll = () => fetch("/api/status").then((r) => r.json()).then(render).catch(() => {});
+  poll();
+  setInterval(poll, 10000);
+})();
+// /js-slot:signal
+// js-slot:latency
+(() => {
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const gClass = (g) => (!g ? "badge-muted" : g.startsWith("A") ? "badge-ok" : g === "B" || g === "C" ? "badge-warn" : "badge-danger");
+  const mb = (b) => (b / 1048576).toFixed(1) + " MB";
+  const phase = (name, p) => !p ? "" :
+    `<div>${name}: median ${p.rtt.median_ms} ms, p90 ${p.rtt.p90_ms} ms (<b>+${Math.round(p.increase_ms)} ms</b>, ${esc(p.grade || "?")}) &middot; ${p.mbps} Mbps &middot; ${mb(p.bytes)}${p.ended_by === "bytes" ? " (data cap reached)" : ""}</div>`;
+  let running = false;
+  function render(lt) {
+    const badge = el("lat-badge"), body = el("lat-body");
+    running = !!(lt && lt.running);
+    el("lat-start").disabled = running;
+    el("lat-stop").style.display = running ? "" : "none";
+    if (running) {
+      const p = lt.progress || {};
+      badge.className = "badge badge-muted";
+      badge.textContent = "testing…";
+      body.innerHTML = `${esc(p.phase || "starting")} &middot; ${(p.elapsed_s || 0).toFixed(0)} s &middot; ping ${p.last_rtt_ms ? p.last_rtt_ms.toFixed(0) + " ms" : "--"}${p.mbps ? " &middot; " + p.mbps + " Mbps" : ""} &middot; ${mb(p.bytes || 0)} used`;
+      return;
+    }
+    const r = lt && lt.last;
+    if (!r) { badge.className = "badge badge-muted"; badge.textContent = "not run"; body.innerHTML = ""; return; }
+    badge.className = "badge " + gClass(r.grade);
+    badge.textContent = r.grade ? "Grade " + r.grade : (r.canceled ? "stopped" : "failed");
+    const when = new Date(r.started_at).toLocaleString();
+    body.innerHTML = `<div>Idle ping: median ${r.idle.median_ms} ms, p90 ${r.idle.p90_ms} ms</div>` +
+      phase("While downloading", r.download) + phase("While uploading", r.upload) +
+      `<div style="color:var(--muted);font-size:12px;margin-top:4px">${esc(when)} &middot; ${mb(r.bytes_used)} used` +
+      (r.phones && r.phones.length ? ` &middot; via ${esc(r.phones.join(", "))}` : "") +
+      (r.smooth_mode ? ` &middot; Smooth mode ${esc(r.smooth_mode)}` : "") +
+      (r.error && !r.canceled ? ` &middot; ${esc(r.error)}` : "") + `</div>` +
+      (r.grade && !r.grade.startsWith("A") && r.smooth_mode !== "auto" ? `<div style="margin-top:4px">Tip: turn on Smooth Mode to keep lag low while the link is busy.</div>` : "");
+  }
+  const call = (body) => fetch("/api/latency-test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; });
+  const poll = () => fetch("/api/status").then((r) => r.json()).then((d) => render(d.latency_test)).catch(() => {});
+  let fast = null;
+  const watch = () => { clearInterval(fast); fast = setInterval(() => { poll(); if (!running) { clearInterval(fast); fast = null; } }, 1000); };
+  el("lat-start").addEventListener("click", () => {
+    if (!confirm("Run the lag test? It uses up to 100 MB of phone data.")) return;
+    call({}).then((st) => { render(st); watch(); }).catch((e) => { el("lat-body").textContent = "Error: " + e.message; });
+  });
+  el("lat-stop").addEventListener("click", () => { call({ action: "cancel" }).then(poll).catch(() => {}); });
+  poll().then(() => { if (running) watch(); });
+  setInterval(() => { if (!fast) poll(); }, 15000);
+})();
+// /js-slot:latency
 </script>
 </body>
 </html>

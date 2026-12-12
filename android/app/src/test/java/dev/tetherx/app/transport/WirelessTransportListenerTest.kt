@@ -113,7 +113,7 @@ class WirelessTransportListenerTest {
         listener.start()
         try {
             val port = listener.boundPort
-            val token = listener.currentPairToken()
+            val firstToken = listener.currentPairToken()
             val uri = listener.buildPairingUri("DEV-TEST", "127.0.0.1", "Pixel Test", "DIRECT-TX", "secret99")
             assertTrue(uri.startsWith("tetherx://pair?"))
             assertTrue(uri.contains("id=DEV-TEST"))
@@ -137,6 +137,9 @@ class WirelessTransportListenerTest {
                 val reply = wireJson.decodeFromString<WirelessTransportListener.Companion.WireAuthResponse>(readLine(s.inputStream))
                 assertEquals("error", reply.status)
             }
+            // A failed attempt rotates the code.
+            val token = listener.currentPairToken()
+            assertNotEquals(firstToken, token)
 
             // 2. Valid token pairs & rotates token so replay fails.
             val secret = "supersecret-0123456789"

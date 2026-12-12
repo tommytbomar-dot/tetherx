@@ -70,6 +70,19 @@ class MainActivity : ComponentActivity(), TetherXActions {
         startWirelessMode()
     }
 
+    /** CompanionDeviceManager chooser for the laptop hotspot (lets Wi-Fi approve the join silently). */
+    private val laptopAssociationLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        android.util.Log.i("TetherX.HotspotJoin", "companion association result ${result.resultCode}")
+        // Below API 33 the chosen access point comes back as a ScanResult.
+        @Suppress("DEPRECATION")
+        val bssid = result.data?.let {
+            IntentCompat.getParcelableExtra(it, android.companion.CompanionDeviceManager.EXTRA_DEVICE, android.net.wifi.ScanResult::class.java)
+        }?.BSSID
+        if (result.resultCode == Activity.RESULT_OK) saveLaptopBssid(bssid)
+    }
+
     private val wifiDirectPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
@@ -251,6 +264,14 @@ class MainActivity : ComponentActivity(), TetherXActions {
         if (intent?.getBooleanExtra(TetherXService.EXTRA_REQUEST_VPN_CONSENT, false) == true) {
             requestVpnConsent()
         }
+        intent?.getStringExtra(TetherXService.EXTRA_LAPTOP_SSID)?.let { ssid ->
+            intent.removeExtra(TetherXService.EXTRA_LAPTOP_SSID)
+            setLaptopHotspot(
+                ssid,
+                intent.getStringExtra(TetherXService.EXTRA_LAPTOP_PSK).orEmpty(),
+                intent.getStringExtra(TetherXService.EXTRA_LAPTOP_BSSID).orEmpty(),
+            )
+        }
         val isAoaAttach = intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED
         if (allowAoaAttach && isAoaAttach) {
             val accessory = IntentCompat.getParcelableExtra(
@@ -275,6 +296,79 @@ class MainActivity : ComponentActivity(), TetherXActions {
         ) {
             startTetherXService(selectedModeState.value)
         }
+    }
+
+    /**
+     * Saves the laptop hotspot (blank SSID turns the auto-join off) and, if set, asks once for a
+     * companion-device association with it so later joins need no dialog. Setup from the laptop:
+     * adb shell am start -n dev.tetherx.app/.ui.MainActivity --es laptop_ssid LaptopTV --es laptop_psk PASS
+     */
+    private fun setLaptopHotspot(ssid: String, passphrase: String, bssid: String = "") {
+        val config = dev.tetherx.app.transport.LaptopHotspotConfig(
+            ssid.trim(),
+            passphrase,
+            dev.tetherx.app.transport.LaptopHotspotConfig.normalizeBssid(bssid),
+        )
+        if (config.configured && !dev.tetherx.app.transport.LaptopHotspotConfig.isValid(config.ssid, passphrase)) return
+        applyLaptopHotspot(config)
+        if (config.configured) requestLaptopAssociation(config.ssid)
+    }
+
+    private fun applyLaptopHotspot(config: dev.tetherx.app.transport.LaptopHotspotConfig) {
+        dev.tetherx.app.transport.LaptopHotspotConfig.save(this, config)
+        notifyServiceAction(TetherXService.ACTION_SET_LAPTOP_HOTSPOT) {
+            putExtra(TetherXService.EXTRA_LAPTOP_SSID, config.ssid)
+            putExtra(TetherXService.EXTRA_LAPTOP_PSK, config.passphrase)
+            putExtra(TetherXService.EXTRA_LAPTOP_BSSID, config.bssid)
+        }
+    }
+
+    /** The association's MAC is the AP's BSSID: store it so the join request names it. */
+    private fun saveLaptopBssid(raw: String?) {
+        val bssid = dev.tetherx.app.transport.LaptopHotspotConfig.normalizeBssid(raw)
+        if (bssid.isEmpty()) return
+        val current = dev.tetherx.app.transport.LaptopHotspotConfig.load(this)
+        if (!current.configured || current.bssid == bssid) return
+        android.util.Log.i("TetherX.HotspotJoin", "laptop hotspot BSSID $bssid")
+        applyLaptopHotspot(current.copy(bssid = bssid))
+    }
+
+    private fun requestLaptopAssociation(ssid: String) {
+        val cdm = getSystemService(android.companion.CompanionDeviceManager::class.java) ?: return
+        val request = android.companion.AssociationRequest.Builder()
+            .addDeviceFilter(
+                android.companion.WifiDeviceFilter.Builder()
+                    .setNamePattern(java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(ssid)))
+                    .build(),
+            )
+            .setSingleDevice(true)
+            .build()
+        val callback = object : android.companion.CompanionDeviceManager.Callback() {
+            @Deprecated("API 33 calls it through onAssociationPending")
+            override fun onDeviceFound(chooserLauncher: android.content.IntentSender) {
+                runCatching {
+                    laptopAssociationLauncher.launch(
+                        androidx.activity.result.IntentSenderRequest.Builder(chooserLauncher).build(),
+                    )
+                }
+            }
+
+            override fun onAssociationCreated(associationInfo: android.companion.AssociationInfo) {
+                saveLaptopBssid(associationInfo.deviceMacAddress?.toString())
+            }
+
+            override fun onFailure(error: CharSequence?) {
+                android.util.Log.w("TetherX.HotspotJoin", "companion association failed: $error")
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                cdm.associate(request, mainExecutor, callback)
+            } else {
+                @Suppress("DEPRECATION")
+                cdm.associate(request, callback, null)
+            }
+        }.onFailure { android.util.Log.w("TetherX.HotspotJoin", "companion association unavailable", it) }
     }
 
     private fun attachAoaAccessoryToService(accessory: UsbAccessory?) {
@@ -337,6 +431,8 @@ class MainActivity : ComponentActivity(), TetherXActions {
     }
 
     private fun stopWirelessMode() {
+        // Forget it even if the service is down, so it is not restored on the next start/boot.
+        TetherXService.forgetWirelessBridge(this)
         if (!TetherXService.stateFlow.value.running) return
         val intent = Intent(this, TetherXService::class.java)
             .setAction(TetherXService.ACTION_STOP_WIRELESS)

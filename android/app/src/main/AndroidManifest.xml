@@ -30,9 +30,14 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Laptop hotspot auto-join: with a companion (Wi-Fi AP) association the service may restart in the background. -->
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
 
     <uses-feature
         android:name="android.hardware.usb.accessory"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.companion_device_setup"
         android:required="false" />
     <!-- Installable on Android TV / Google TV / Fire TV (client mode). -->
     <uses-feature

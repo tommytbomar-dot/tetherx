@@ -137,7 +137,7 @@ func gatewayOnSteps(ctx context.Context, opts gatewayOptions) ([]gatewayStep, er
 			gatewayStep{
 				desc: "Create the shared Wi-Fi " + opts.ssid + " on " + iface + " (2.4 GHz for TVs)",
 				argv: []string{"nmcli", "connection", "add", "type", "wifi", "ifname", iface,
-					"con-name", opts.conName, "autoconnect", "no", "ssid", opts.ssid,
+					"con-name", opts.conName, "autoconnect", "yes", "ssid", opts.ssid,
 					"802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
 					"ipv4.method", "shared", "ipv6.method", "ignore",
 					"wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", opts.password},
