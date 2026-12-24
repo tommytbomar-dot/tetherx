@@ -1,0 +1,29 @@
+{
+    "version": "1.5.0",
+    "description": "Private USB & Wireless Android-to-PC internet bridge with encrypted DNS",
+    "homepage": "https://tommytbomar-dot.github.io/tetherx/",
+    "license": "Proprietary",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx-windows-amd64.exe#/tetherx.exe",
+            "hash": "465796289daa44b5d8e4c4b44fa252d0747e2a892b6cb69e4b628c4699a73150"
+        }
+    },
+    "bin": "tetherx.exe",
+    "suggest": {
+        "adb": "adb"
+    },
+    "checkver": {
+        "github": "https://github.com/tommytbomar-dot/tetherx"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/tommytbomar-dot/tetherx/releases/download/v$version/tetherx-windows-amd64.exe#/tetherx.exe"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

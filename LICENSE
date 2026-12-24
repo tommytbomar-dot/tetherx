@@ -1,0 +1,63 @@
+TetherX Software License Agreement (Freeware + Pro EULA)
+Copyright (c) 2026 TetherX. All rights reserved.
+
+This Software License Agreement ("Agreement") governs your use of official
+TetherX software binaries, installers, mobile applications, and companion
+tools ("Software") distributed by TetherX.
+
+1. FREE EDITION LICENSE
+   TetherX grants you a limited, non-exclusive, non-transferable, revocable,
+   royalty-free license to download, install, and use the official TetherX Free
+   edition ("USB-to-PC Free") solely for your personal, non-commercial use on
+   devices you own or control. Official companion receivers designated as free
+   (including the iOS Companion and Android TV Client Mode receiver) are
+   covered by this same personal-use grant.
+
+2. TETHERX PRO LICENSE (ONE-TIME LIFETIME UNLOCK)
+   Upon valid purchase and issuance of a signed offline Ed25519 license key
+   ("TXPRO-1.<payload>.<signature>"), TetherX grants you a perpetual,
+   non-exclusive, non-transferable license to unlock TetherX Pro features in
+   official Software builds on devices you personally own and control (one
+   personal Pro key covers both your PC and your phone; a Team / Founder 5-Pack
+   grants five independent keys for up to five individual users).
+
+   You must safeguard your TXPRO-1 key offline and may not publicly post,
+   sublicense, resell, rent, lease, or share issued license keys.
+
+3. RESERVATION OF RIGHTS & RESTRICTIONS
+   The Software is licensed, not sold. All rights, title, and interest in and
+   to the Software, its source code, architecture, trademarks, artwork, and
+   documentation remain the exclusive property of TetherX.
+
+   Except where expressly permitted by mandatory applicable law, you may NOT:
+   (a) copy, modify, adapt, translate, or create derivative works of the Software;
+   (b) redistribute, mirror, bundle, or repackage the Software or its installers;
+   (c) reverse engineer, decompile, disassemble, or attempt to derive source code
+       or cryptographic signing material from the Software; or
+   (d) bypass, tamper with, disable, patch, or circumvent any license check,
+       signature verification, or feature gate in the Software.
+
+4. THIRD-PARTY COMPONENTS
+   Portions of the Software incorporate open-source third-party libraries (such
+   as hev-socks5-tunnel under the MIT License, lwIP under BSD-3-Clause, and
+   standard platform frameworks). Those components remain governed solely by
+   their respective upstream licenses.
+
+5. ACCEPTABLE USE & CARRIER COMPLIANCE
+   You are solely responsible for complying with your mobile carrier, ISP,
+   network policies, and all applicable laws when using the Software.
+
+6. DISCLAIMER OF WARRANTIES & LIMITATION OF LIABILITY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+   IN NO EVENT SHALL TETHERX OR ITS AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES,
+   DATA LOSS, CARRIER CHARGES, NETWORK DISRUPTIONS, OR OTHER LIABILITY, WHETHER
+   IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+7. SUPPORT & INQUIRIES
+   Official releases: https://github.com/tommytbomar-dot/tetherx/releases
+   Website & terms:   https://tommytbomar-dot.github.io/tetherx/terms.html
+   Issue tracker:     https://github.com/tommytbomar-dot/tetherx/issues

@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iPhone &amp; iPad Setup Guide — TetherX</title>
+<meta name="description" content="Set up TetherX on iPhone and iPad using the instant 1-tap .mobileconfig profile ($0, no computer required), AltStore/SideStore unsigned IPA, or upcoming App Store release.">
+<meta name="theme-color" content="#050811">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/ios.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TetherX">
+<meta property="og:title" content="iPhone &amp; iPad Setup Guide — TetherX v1.5.0">
+<meta property="og:description" content="Set up TetherX on iPhone and iPad with the free instant 1-tap .mobileconfig profile ($0, no computer required) or the v1.5.0 unsigned IPA.">
+<meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/ios.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="iPhone &amp; iPad Setup Guide — TetherX v1.5.0">
+<meta name="twitter:description" content="Free iOS Companion: instant 1-tap .mobileconfig setup profile and v1.5.0 AltStore/SideStore unsigned IPA guide.">
+<meta name="twitter:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<style>
+  :root {
+    --void: #050811;
+    --bg: #080d1a;
+    --panel: rgba(15, 22, 41, 0.9);
+    --panel-alt: #131c33;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --accent-soft: #bae6fd;
+    --accent-dim: rgba(56, 189, 248, 0.13);
+    --ok: #34d399;
+    --ok-dim: rgba(52, 211, 153, 0.13);
+    --gold: #fbbf24;
+    --gold-dim: rgba(251, 191, 36, 0.13);
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--text); font-family: var(--sans); line-height: 1.6;
+    background:
+      radial-gradient(ellipse 820px 460px at 50% -110px, rgba(56, 189, 248, 0.15), transparent 68%),
+      linear-gradient(180deg, var(--void) 0%, var(--bg) 52%, var(--void) 100%);
+    min-height: 100vh;
+  }
+  a { color: var(--accent-soft); }
+  header.topbar {
+    position: sticky; top: 0; z-index: 30;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: rgba(5, 8, 17, 0.8); border-bottom: 1px solid var(--border);
+  }
+  nav.nav {
+    max-width: 960px; margin: 0 auto; padding: 14px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .brand { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; color: var(--text); font-weight: 800; font-size: 17px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center;
+    background: var(--accent-dim); border: 1px solid rgba(56, 189, 248, 0.42);
+  }
+  .nav-links { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13.5px; }
+  .nav-links a { text-decoration: none; color: var(--muted); }
+  .nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--accent-soft); }
+  main { max-width: 960px; margin: 0 auto; padding: 44px 22px 60px; }
+  .eyebrow {
+    display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--accent-dim); border: 1px solid rgba(56, 189, 248, 0.36); color: var(--accent-soft);
+  }
+  .badge-ok {
+    display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    background: var(--ok-dim); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--ok);
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .badge-soon {
+    display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    background: var(--gold-dim); border: 1px solid rgba(251, 191, 36, 0.35); color: var(--gold);
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  h1 { font-size: clamp(28px, 4.4vw, 44px); letter-spacing: -0.025em; margin: 14px 0 10px; line-height: 1.12; }
+  .lead { color: var(--muted); font-size: 16.5px; max-width: 720px; margin: 0 0 28px; }
+  .option-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 20px;
+    padding: 26px; margin-bottom: 22px;
+  }
+  .option-card.primary { border-color: rgba(56, 189, 248, 0.45); box-shadow: 0 18px 46px rgba(56, 189, 248, 0.08); }
+  .option-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap; margin-bottom: 10px;
+  }
+  .option-head h2 { margin: 0; font-size: 22px; }
+  .option-card p { color: #cbd5e1; font-size: 14.8px; margin: 8px 0 12px; }
+  .steps { counter-reset: step; list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 11px; }
+  .steps li {
+    display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: start;
+    background: var(--panel-alt); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+    font-size: 14.3px; color: #dbeafe;
+  }
+  .steps li::before {
+    counter-increment: step; content: counter(step);
+    width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+    background: var(--accent-dim); border: 1px solid rgba(56, 189, 248, 0.4);
+    color: var(--accent-soft); font-weight: 800; font-size: 12.5px; font-family: var(--mono);
+  }
+  code {
+    font-family: var(--mono); font-size: 12.6px; color: var(--accent-soft);
+    background: rgba(4, 7, 15, 0.9); border: 1px solid var(--border);
+    padding: 2px 6px; border-radius: 6px; word-break: break-all;
+  }
+  .url-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: #04070f; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 12px;
+    padding: 12px 14px; margin: 12px 0;
+  }
+  .url-box code { border: 0; background: transparent; padding: 0; font-size: 13.5px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 13.5px;
+    text-decoration: none; cursor: pointer; font-family: inherit;
+    border: 1px solid var(--border); background: var(--panel-alt); color: var(--text);
+  }
+  .btn-primary { background: linear-gradient(135deg, #38bdf8, #0284c7); border-color: transparent; color: #030712; }
+  .callout {
+    border-left: 3px solid var(--accent); padding: 10px 14px; margin-top: 14px;
+    background: rgba(56, 189, 248, 0.08); border-radius: 0 10px 10px 0;
+    font-size: 13.6px; color: #cbd5e1;
+  }
+  .faq { display: grid; gap: 10px; margin-top: 14px; }
+  .faq details { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .faq summary { font-weight: 700; cursor: pointer; font-size: 14.5px; }
+  .faq p { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+  footer {
+    border-top: 1px solid var(--border); padding: 26px 22px; text-align: center;
+    color: var(--muted); font-size: 13px;
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="nav" aria-label="Primary navigation">
+      <a class="brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M4 7.5H20M12 7.5V19" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M16.5 14L20.5 18M20.5 14L16.5 18" stroke="#818cf8" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span>TetherX</span>
+      </a>
+      <div class="nav-links">
+        <a href="index.html">Downloads</a>
+        <a href="upgrade.html">Upgrade</a>
+        <a href="ios.html" aria-current="page">iOS Guide</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/tommytbomar-dot/tetherx">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <span class="eyebrow">iOS 16+ Companion &bull; dev.tetherx.ios</span>
+    <h1>Use TetherX on iPhone &amp; iPad</h1>
+    <p class="lead">The TetherX iOS Companion is <strong>100% free</strong> with zero double-charging. Connect any iPhone or iPad to your TetherX host today — with zero App Store fees and zero computer required — using our locally generated <code>.mobileconfig</code> setup profile, or sideload the native SwiftUI companion IPA.</p>
+
+    <!-- Option 1: 1-tap mobileconfig -->
+    <section class="option-card primary" id="mobileconfig">
+      <div class="option-head">
+        <h2>Option 1: 1-Tap Setup Profile (<code>.mobileconfig</code>)</h2>
+        <span class="badge-ok">$0 Today &bull; Recommended</span>
+      </div>
+      <p>Your TetherX Android host dynamically generates a local Apple Configuration Profile containing the active Wi-Fi Direct network credentials and an Apple-compatible PAC auto-proxy URL (<code>/proxy-apple.pac</code>). Nothing is sent to the internet and no computer or Apple ID signing is required.</p>
+
+      <div class="url-box">
+        <code id="mc-url">http://192.168.49.1:8282/tetherx.mobileconfig</code>
+        <button type="button" class="btn btn-primary" id="copy-mc-btn">Copy Safari URL</button>
+      </div>
+
+      <ol class="steps">
+        <li>On your TetherX Android host, turn on <strong>Wi-Fi Direct Hotspot (Phone Only)</strong>.</li>
+        <li>On your iPhone or iPad, join the <code>DIRECT-TX-...</code> Wi-Fi network shown in the Android app (or scan the Wi-Fi QR code).</li>
+        <li>Open <strong>Safari</strong> (not Chrome) and visit <code>http://192.168.49.1:8282/setup</code> or go straight to <code>http://192.168.49.1:8282/tetherx.mobileconfig</code>.</li>
+        <li>Tap <strong>Allow</strong> when Safari asks to download the configuration profile.</li>
+        <li>Open <strong>Settings &rarr; Profile Downloaded &rarr; Install</strong> (enter your passcode and confirm). You are connected automatically.</li>
+      </ol>
+
+      <div class="callout">
+        <strong>Manual proxy fallback (no profile):</strong> In <strong>Settings &rarr; Wi-Fi &rarr; (i) next to DIRECT-TX-... &rarr; Configure Proxy</strong>, pick <strong>Automatic</strong> with <code>http://192.168.49.1:8282/proxy-apple.pac</code> or <strong>Manual</strong> with Server <code>192.168.49.1</code> and Port <code>8282</code>.
+      </div>
+    </section>
+
+    <!-- Option 2: AltStore / SideStore unsigned IPA -->
+    <section class="option-card" id="sideload">
+      <div class="option-head">
+        <h2>Option 2: Native iOS App via AltStore / SideStore</h2>
+        <span class="badge-ok">Unsigned IPA Ready</span>
+      </div>
+      <p>The native SwiftUI + <code>NEPacketTunnelProvider</code> client (<code>dev.tetherx.ios</code> &amp; <code>dev.tetherx.ios.tunnel</code>) is published with every release as <code>TetherX-1.5.0-iOS-unsigned.ipa</code>.</p>
+
+      <ol class="steps">
+        <li>Download <a href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-1.5.0-iOS-unsigned.ipa"><code>TetherX-1.5.0-iOS-unsigned.ipa</code></a> directly from the <code>v1.5.0</code> GitHub Release.</li>
+        <li>Import <code>TetherX-1.5.0-iOS-unsigned.ipa</code> into <strong>AltStore</strong> or <strong>SideStore</strong> on your iPhone/iPad to sign it with your free Apple ID (refreshes every 7 days over Wi-Fi).</li>
+        <li>Launch <strong>TetherX</strong>, verify Host IP (<code>192.168.49.1</code>) and Port (<code>8282</code>), and open the built-in <code>.mobileconfig</code> setup profile helper (or start the tunnel if signed with a paid developer account).</li>
+      </ol>
+
+      <div class="callout">
+        <strong>Honest entitlement note:</strong> Free personal Apple IDs run the native SwiftUI companion UI and built-in <code>.mobileconfig</code> workflow cleanly, whereas Apple restricts the <code>NEPacketTunnelProvider</code> (<code>packet-tunnel-provider</code>) Network Extension entitlement to <strong>paid Apple Developer accounts ($99/year)</strong>. For instant full-device routing today with zero fees, use Option 1 (<code>.mobileconfig</code>) above.
+      </div>
+
+      <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px">
+        <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-1.5.0-iOS-unsigned.ipa">Download TetherX-1.5.0-iOS-unsigned.ipa</a>
+        <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/latest">All Release Assets</a>
+      </div>
+    </section>
+
+    <!-- Option 3: App Store / TestFlight roadmap -->
+    <section class="option-card" id="roadmap">
+      <div class="option-head">
+        <h2>Option 3: Official App Store &amp; TestFlight</h2>
+        <span class="badge-soon">Roadmap</span>
+      </div>
+      <p>Native TestFlight and App Store distribution are queued right behind our funding milestone. Once the Apple Developer Program ($99/year) is activated — funded directly by <a href="index.html#pricing">TetherX Pro ($9.99 one-time)</a> sales — <code>dev.tetherx.ios</code> will ship signed with full <code>NEPacketTunnelProvider</code> entitlements.</p>
+      <p>Read our <a href="privacy.html#ios-vpn">iOS Network Extension Privacy Disclosure</a> for exact details on local-only routing and zero telemetry.</p>
+    </section>
+
+    <h2 style="margin:30px 0 10px;font-size:21px">Troubleshooting</h2>
+    <div class="faq">
+      <details>
+        <summary>How do I remove the .mobileconfig profile later?</summary>
+        <p>Open <strong>Settings &rarr; General &rarr; VPN &amp; Device Management</strong>, tap the TetherX profile, and tap <strong>Remove Profile</strong>.</p>
+      </details>
+      <details>
+        <summary>Safari says it can't open <code>http://192.168.49.1:8282</code>.</summary>
+        <p>Confirm your iPhone/iPad is connected to the phone's <code>DIRECT-TX-...</code> Wi-Fi Direct network (not your home router or cellular data), and that <strong>Wi-Fi Direct Hotspot</strong> is toggled on inside TetherX on the Android host. If cellular data hijacks the request, temporarily disable Mobile Data while installing the profile.</p>
+      </details>
+      <details>
+        <summary>Does iOS warn that the Wi-Fi network has "No Internet Connection"?</summary>
+        <p>That is normal before the proxy profile is active because Android Wi-Fi Direct shares traffic through the local proxy rather than a standard router NAT. Keep the Wi-Fi connection active while installing the profile.</p>
+      </details>
+    </div>
+  </main>
+
+  <footer>
+    TetherX v1.5.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="upgrade.html">Upgrade</a> &bull; <a href="privacy.html">Privacy Policy</a> &bull; <a href="terms.html">Terms</a> &bull; <a href="https://github.com/tommytbomar-dot/tetherx">Releases &amp; Issues</a>
+  </footer>
+
+<script>
+(function () {
+  "use strict";
+  var btn = document.getElementById("copy-mc-btn");
+  var urlEl = document.getElementById("mc-url");
+  if (!btn || !urlEl) return;
+  btn.addEventListener("click", function () {
+    var text = urlEl.textContent || "";
+    var orig = btn.textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        btn.textContent = "Copied!";
+        setTimeout(function () { btn.textContent = orig; }, 1400);
+      }).catch(function () {});
+    }
+  });
+})();
+</script>
+</body>
+</html>

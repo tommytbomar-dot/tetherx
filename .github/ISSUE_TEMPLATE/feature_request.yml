@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement or new capability for TetherX.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem would this feature solve for you?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work from a user perspective?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component
+      options:
+        - Daemon / CLI (Go)
+        - Android App
+        - iOS Companion
+        - Packaging / Installers
+        - Docs / Website
+    validations:
+      required: true

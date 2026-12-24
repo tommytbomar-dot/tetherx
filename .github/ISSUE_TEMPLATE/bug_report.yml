@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a crash, connectivity issue, or unexpected behavior in TetherX.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please scrub personal information (serials, Wi-Fi passwords, MAC addresses, license keys) before submitting.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux (.deb / binary)
+        - Windows (installer / binary)
+        - macOS (.dmg / binary)
+        - Android (direct APK)
+        - Android (Google Play)
+        - iOS (IPA / .mobileconfig)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: TetherX Version
+      placeholder: "e.g. 1.5.0 (from `tetherx version` or app settings)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect phone via USB / Wi-Fi Direct
+        2. Run `tetherx ...`
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output (`tetherx doctor --json` / `tetherx logs`)
+      render: shell

@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Upgrade to TetherX Pro — Lifetime Offline License ($9.99)</title>
+<meta name="description" content="Unlock TetherX Pro with a one-time lifetime offline Ed25519 key via Cash App ($tommybomar). No subscriptions, no accounts, zero telemetry.">
+<meta name="theme-color" content="#050811">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/upgrade.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TetherX">
+<meta property="og:title" content="Upgrade to TetherX Pro — Lifetime Offline License">
+<meta property="og:description" content="One-time $9.99 lifetime unlock via Cash App ($tommybomar). Offline Ed25519 key — zero subscriptions, zero phone-home.">
+<meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/upgrade.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Upgrade to TetherX Pro — Lifetime Offline License">
+<meta name="twitter:description" content="One-time $9.99 lifetime unlock via Cash App ($tommybomar). Offline Ed25519 key — zero subscriptions, zero phone-home.">
+<meta name="twitter:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<style>
+  :root {
+    --void: #050811;
+    --bg: #080d1a;
+    --panel: rgba(15, 22, 41, 0.9);
+    --panel-alt: #131c33;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(56, 189, 248, 0.45);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --accent-soft: #bae6fd;
+    --accent-dim: rgba(56, 189, 248, 0.13);
+    --ok: #34d399;
+    --ok-dim: rgba(52, 211, 153, 0.14);
+    --cash: #00d632;
+    --cash-dim: rgba(0, 214, 50, 0.13);
+    --gold: #fbbf24;
+    --gold-dim: rgba(251, 191, 36, 0.14);
+    --radius: 18px;
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--text); font-family: var(--sans); line-height: 1.55;
+    background:
+      radial-gradient(ellipse 880px 480px at 50% -120px, rgba(0, 214, 50, 0.11), transparent 64%),
+      radial-gradient(ellipse 700px 420px at 85% 15%, rgba(56, 189, 248, 0.13), transparent 66%),
+      linear-gradient(180deg, var(--void) 0%, var(--bg) 52%, var(--void) 100%);
+    min-height: 100vh;
+  }
+  a { color: inherit; }
+  header.topbar {
+    position: sticky; top: 0; z-index: 40;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: rgba(5, 8, 17, 0.8); border-bottom: 1px solid var(--border);
+  }
+  nav.nav {
+    max-width: 1080px; margin: 0 auto; padding: 14px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 10px;
+    text-decoration: none; font-weight: 800; font-size: 17.5px; letter-spacing: -0.015em;
+  }
+  .brand-mark {
+    width: 32px; height: 32px; border-radius: 10px; display: inline-grid; place-items: center;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(129, 140, 248, 0.28));
+    border: 1px solid rgba(56, 189, 248, 0.45);
+  }
+  .nav-links { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 13.8px; color: var(--muted); }
+  .nav-links a { text-decoration: none; }
+  .nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--accent-soft); }
+  main { max-width: 1080px; margin: 0 auto; padding: 46px 22px 64px; }
+
+  .hero { text-align: center; margin-bottom: 34px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    background: var(--gold-dim); border: 1px solid rgba(251, 191, 36, 0.4); color: var(--gold);
+  }
+  .hero h1 {
+    font-size: clamp(30px, 4.6vw, 48px); line-height: 1.09; letter-spacing: -0.025em;
+    margin: 16px auto 12px; max-width: 780px;
+  }
+  .grad {
+    background: linear-gradient(120deg, #fef08a 0%, #fbbf24 44%, #38bdf8 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero p { max-width: 650px; margin: 0 auto; color: var(--muted); font-size: 16px; }
+
+  /* Tier cards */
+  .tiers {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 24px;
+  }
+  @media (max-width: 820px) { .tiers { grid-template-columns: 1fr; } }
+  .tier-btn {
+    text-align: left; cursor: pointer; font-family: inherit; color: var(--text);
+    background: var(--panel); border: 1.5px solid var(--border); border-radius: var(--radius);
+    padding: 20px; display: flex; flex-direction: column; gap: 8px;
+    transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease;
+  }
+  .tier-btn:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.48); }
+  .tier-btn[aria-pressed="true"] {
+    border-color: var(--cash);
+    background: linear-gradient(180deg, rgba(0, 214, 50, 0.11), var(--panel));
+    box-shadow: 0 14px 36px rgba(0, 214, 50, 0.13);
+  }
+  .tier-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+  .tier-name { font-weight: 800; font-size: 17px; }
+  .tier-badge {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    padding: 2px 8px; border-radius: 999px; background: var(--gold-dim); color: var(--gold);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+  }
+  .tier-btn[aria-pressed="true"] .tier-badge {
+    background: var(--cash-dim); color: #6eff8d; border-color: rgba(0, 214, 50, 0.45);
+  }
+  .tier-price { font-size: 32px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.1; }
+  .tier-price small { font-size: 13px; font-weight: 500; color: var(--muted); }
+  .tier-desc { font-size: 13.5px; color: var(--muted); }
+
+  /* Checkout grid */
+  .checkout-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 22px;
+    padding: 26px; display: grid; grid-template-columns: 310px 1fr; gap: 28px; align-items: start;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+  }
+  @media (max-width: 820px) { .checkout-card { grid-template-columns: 1fr; } }
+
+  .qr-pane {
+    background: #04070f; border: 1px solid rgba(0, 214, 50, 0.35); border-radius: 18px;
+    padding: 18px; text-align: center;
+  }
+  .qr-frame {
+    background: #ffffff; border-radius: 14px; padding: 12px; display: inline-flex;
+    align-items: center; justify-content: center; width: 236px; height: 236px; max-width: 100%;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .qr-frame svg { width: 100%; height: 100%; display: block; shape-rendering: crispEdges; }
+  .qr-caption { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .qr-url {
+    margin-top: 6px; font-family: var(--mono); font-size: 12px; color: #86efac;
+    word-break: break-all;
+  }
+
+  .pay-pane h2 { margin: 0 0 6px; font-size: 22px; }
+  .pay-sub { margin: 0 0 18px; font-size: 14.3px; color: var(--muted); }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 12px 18px; border-radius: 12px; font-weight: 700; font-size: 14.5px;
+    text-decoration: none; cursor: pointer; font-family: inherit;
+    border: 1px solid var(--border); background: var(--panel-alt); color: var(--text);
+    transition: transform .15s ease, border-color .15s ease, filter .15s ease;
+  }
+  .btn:hover { transform: translateY(-1px); border-color: rgba(56, 189, 248, 0.55); }
+  .btn-cash {
+    background: linear-gradient(135deg, #00d632, #00a826);
+    border-color: rgba(187, 247, 208, 0.45); color: #031507;
+    box-shadow: 0 10px 26px rgba(0, 214, 50, 0.25);
+  }
+  .btn-cash:hover { filter: brightness(1.06); border-color: #86efac; }
+  .btn-sm { padding: 8px 12px; font-size: 12.8px; border-radius: 9px; }
+
+  .cta-group { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+  @media (max-width: 600px) { .field-row { grid-template-columns: 1fr; } }
+  .field label {
+    display: block; font-size: 12px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted); margin-bottom: 6px;
+  }
+  .field input {
+    width: 100%; padding: 10px 12px; border-radius: 10px; font-family: inherit; font-size: 14px;
+    background: #04070f; border: 1px solid var(--border); color: var(--text);
+  }
+  .field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16); }
+  .ref-pill {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 9px 12px; border-radius: 10px; background: #04070f; border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 14px; color: var(--accent-soft);
+  }
+  .note-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    background: #04070f; border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 12px;
+    padding: 11px 13px; margin-bottom: 16px;
+  }
+  .note-box code {
+    font-family: var(--mono); font-size: 13.5px; color: var(--accent-soft);
+    background: transparent; border: 0; padding: 0; word-break: break-all;
+  }
+
+  .steps-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 26px;
+  }
+  @media (max-width: 820px) { .steps-grid { grid-template-columns: 1fr; } }
+  .step-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+  }
+  .step-num {
+    width: 28px; height: 28px; border-radius: 8px; display: inline-grid; place-items: center;
+    background: var(--accent-dim); border: 1px solid rgba(56, 189, 248, 0.42);
+    color: var(--accent-soft); font-family: var(--mono); font-weight: 800; font-size: 13px;
+    margin-bottom: 10px;
+  }
+  .step-card h3 { margin: 0 0 6px; font-size: 16px; }
+  .step-card p { margin: 0; color: var(--muted); font-size: 13.8px; }
+  code.inline {
+    font-family: var(--mono); font-size: 12px; color: var(--accent-soft);
+    background: rgba(4, 7, 15, 0.85); border: 1px solid var(--border);
+    padding: 1px 5px; border-radius: 5px; word-break: break-all;
+  }
+
+  .alt-bar {
+    margin-top: 22px; background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px 20px; display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap;
+  }
+  .alt-bar p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+  .trust-row {
+    margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;
+    font-size: 12.8px; color: var(--muted);
+  }
+  .trust-chip {
+    padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border);
+  }
+  .trust-chip strong { color: var(--ok); }
+
+  footer {
+    border-top: 1px solid var(--border); padding: 26px 22px; text-align: center;
+    color: var(--muted); font-size: 13px; margin-top: 20px;
+  }
+  footer a { color: var(--accent-soft); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="nav" aria-label="Primary navigation">
+      <a class="brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+            <path d="M4 7.5H20M12 7.5V19" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M16.5 14L20.5 18M20.5 14L16.5 18" stroke="#818cf8" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span>TetherX</span>
+      </a>
+      <div class="nav-links">
+        <a href="index.html">Downloads</a>
+        <a href="upgrade.html" aria-current="page">Upgrade</a>
+        <a href="ios.html">iOS Guide</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/tommytbomar-dot/tetherx">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <span class="eyebrow">One-Time Lifetime &bull; 1 Key Unlocks PC &amp; Phone</span>
+      <h1>Unlock <span class="grad">TetherX Pro</span></h1>
+      <p>No subscriptions, no user accounts, and no phone-home license servers. Pay once via Cash App (<code>$tommybomar</code>) to unlock all 13+ Pro superpowers across your PC and phone — while iOS Companion &amp; Android TV Receiver stay free forever.</p>
+    </section>
+
+    <div class="tiers" role="group" aria-label="Select a TetherX Pro tier">
+      <button type="button" class="tier-btn" data-plan="pro" data-amount="9.99" data-label="Pro Lifetime" aria-pressed="true">
+        <span class="tier-top"><span class="tier-name">Pro Lifetime</span><span class="tier-badge">Most Popular</span></span>
+        <span class="tier-price">$9.99 <small>one-time</small></span>
+        <span class="tier-desc">1 offline <code>TXPRO-1</code> key unlocks both PC &amp; phone: TLS 1.3 Wireless, QR pairing, Bonding, Failover, Hotspot, Reverse Tether, Virtual LAN, Auto-Proxy, TUN, QoS, Data Caps, Privacy Shield &amp; MCP/Copilot.</span>
+      </button>
+      <button type="button" class="tier-btn" data-plan="supporter" data-amount="19.99" data-label="Supporter" aria-pressed="false">
+        <span class="tier-top"><span class="tier-name">Supporter</span><span class="tier-badge">Funds App Store</span></span>
+        <span class="tier-price">$19.99 <small>one-time</small></span>
+        <span class="tier-desc">Everything in Pro Lifetime plus extra backing toward the Google Play ($25) and Apple Developer ($99/yr) signed store releases.</span>
+      </button>
+      <button type="button" class="tier-btn" data-plan="team" data-amount="39.99" data-label="Team / Founder 5-Pack" aria-pressed="false">
+        <span class="tier-top"><span class="tier-name">Team / Founder 5-Pack</span><span class="tier-badge">5 Keys</span></span>
+        <span class="tier-price">$39.99 <small>one-time</small></span>
+        <span class="tier-desc">Five independent offline <code>TXPRO-1</code> Pro keys (each covers 1 PC + phone pair) for your household, studio, or small engineering team.</span>
+      </button>
+    </div>
+
+    <section class="checkout-card" aria-label="Cash App checkout">
+      <div class="qr-pane">
+        <div class="qr-frame" id="qr-container" role="img" aria-label="Offline Cash App QR code for $tommybomar"></div>
+        <div class="qr-caption">Scan with your phone camera or Cash App</div>
+        <div class="qr-url" id="qr-url-label">https://cash.app/$tommybomar/9.99</div>
+      </div>
+
+      <div class="pay-pane">
+        <h2 id="selected-plan-heading">Pro Lifetime &mdash; $9.99 via Cash App</h2>
+        <p class="pay-sub">100% offline-generated QR code. Clicking below opens Cash App directly to <strong>$tommybomar</strong> with your selected amount pre-filled.</p>
+
+        <div class="cta-group">
+          <a class="btn btn-cash" id="cash-open-btn" href="https://cash.app/$tommybomar/9.99" target="_blank" rel="noopener">Pay $9.99 with Cash App</a>
+          <button type="button" class="btn" id="copy-cashtag-btn">Copy $tommybomar</button>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="ref-id-text">Your Reference ID (Auto-Generated)</label>
+            <div class="ref-pill">
+              <span id="ref-id-text">TX-0000</span>
+              <button type="button" class="btn btn-sm" id="regen-ref-btn" title="Generate a new reference ID">New</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="buyer-email">Delivery Email (Optional Preview)</label>
+            <input type="email" id="buyer-email" placeholder="you@example.com" autocomplete="email">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Copy &amp; Paste This Into Your Cash App Payment Note</label>
+          <div class="note-box">
+            <code id="payment-note-code">TX-0000 your@email.com</code>
+            <button type="button" class="btn btn-sm" id="copy-note-btn">Copy Note</button>
+          </div>
+        </div>
+
+        <div style="font-size:13px;color:var(--muted)">
+          Your email stays strictly inside the Cash App payment note so we can send your signed <code class="inline">TXPRO-1</code> key — it is never added to any mailing list or tied to app traffic.
+        </div>
+      </div>
+    </section>
+
+    <section class="steps-grid" aria-label="3-step activation guide">
+      <div class="step-card">
+        <span class="step-num">1</span>
+        <h3>Pay via Cash App</h3>
+        <p>Scan the offline QR code or click the button to send <strong id="step-amount">$9.99</strong> to <code class="inline">$tommybomar</code>.</p>
+      </div>
+      <div class="step-card">
+        <span class="step-num">2</span>
+        <h3>Add Ref + Email in Note</h3>
+        <p>Paste <code class="inline" id="step-note">TX-0000 your@email.com</code> into the Cash App <strong>For / Note</strong> field so we can match your payment and deliver your key.</p>
+      </div>
+      <div class="step-card">
+        <span class="step-num">3</span>
+        <h3>Activate Offline</h3>
+        <p>Paste your <code class="inline">TXPRO-1...</code> key into the Desktop Dashboard (<code class="inline">127.0.0.1:17420</code>), run <code class="inline">tetherx activate "TXPRO-1..."</code>, or enter it in the Android Direct APK.</p>
+      </div>
+    </section>
+
+    <div class="alt-bar">
+      <div>
+        <strong style="font-size:15px">Prefer GitHub Sponsors?</strong>
+        <p>You can also support TetherX development via GitHub Sponsors and request your offline Pro key in the note or issue reference.</p>
+      </div>
+      <a class="btn" href="https://github.com/sponsors/tommytbomar-dot" target="_blank" rel="noopener">Open GitHub Sponsors &rarr;</a>
+    </div>
+
+    <div class="trust-row">
+      <span class="trust-chip"><strong>1 Key = PC + Phone</strong> &mdash; no double-charging</span>
+      <span class="trust-chip"><strong>iOS &amp; TV Free</strong> &mdash; companion receivers included</span>
+      <span class="trust-chip"><strong>0 Bytes</strong> telemetry or license server pings</span>
+      <span class="trust-chip"><strong>Free USB Forever</strong> &mdash; unlimited, unthrottled</span>
+    </div>
+  </main>
+
+  <footer>
+    TetherX v1.5.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="ios.html">iOS Guide</a> &bull; <a href="privacy.html">Privacy Policy</a> &bull; <a href="terms.html">Terms</a> &bull; <a href="https://github.com/tommytbomar-dot/tetherx">Releases &amp; Issues</a>
+  </footer>
+
+<script>
+(function () {
+  "use strict";
+
+  /* Compact pure-offline ISO/IEC 18004 QR Code Model 2 SVG generator (Byte mode, ECC Level M, V1-V6) */
+  var QR = (function () {
+    var EXP = new Array(512);
+    var LOG = new Array(256);
+    var x = 1;
+    for (var i = 0; i < 255; i++) {
+      EXP[i] = x;
+      LOG[x] = i;
+      x <<= 1;
+      if (x & 256) x ^= 0x11d;
+    }
+    for (var j = 255; j < 512; j++) EXP[j] = EXP[j - 255];
+    function gfMul(a, b) { return (a === 0 || b === 0) ? 0 : EXP[LOG[a] + LOG[b]]; }
+    function rsGenPoly(ecLen) {
+      var p = [1];
+      for (var i = 0; i < ecLen; i++) {
+        var next = new Array(p.length + 1).fill(0);
+        for (var k = 0; k < p.length; k++) {
+          next[k] ^= p[k];
+          next[k + 1] ^= gfMul(p[k], EXP[i]);
+        }
+        p = next;
+      }
+      return p;
+    }
+    function rsEncode(data, ecLen) {
+      var gen = rsGenPoly(ecLen);
+      var res = new Array(ecLen).fill(0);
+      for (var i = 0; i < data.length; i++) {
+        var factor = data[i] ^ res[0];
+        res.shift();
+        res.push(0);
+        if (factor !== 0) {
+          for (var k = 0; k < ecLen; k++) res[k] ^= gfMul(gen[k + 1], factor);
+        }
+      }
+      return res;
+    }
+    /* ECC Level M specs: [version, dataCodewords, ecPerBlock, blocks, alignCoords] */
+    var SPECS = [
+      null,
+      [1, 16, 10, 1, []],
+      [2, 28, 16, 1, [6, 18]],
+      [3, 44, 26, 1, [6, 22]],
+      [4, 64, 18, 2, [6, 26]],
+      [5, 86, 24, 2, [6, 30]],
+      [6, 108, 16, 4, [6, 34]]
+    ];
+    function toBytes(str) {
+      if (typeof TextEncoder !== "undefined") return Array.from(new TextEncoder().encode(str));
+      var out = [];
+      for (var i = 0; i < str.length; i++) out.push(str.charCodeAt(i) & 0xff);
+      return out;
+    }
+    function pushBits(bits, val, len) {
+      for (var i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+    }
+    function formatBits(mask) {
+      /* ECC M = 00 */
+      var data = (0 << 3) | mask;
+      var rem = data << 10;
+      for (var i = 14; i >= 10; i--) {
+        if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+      }
+      return ((data << 10) | rem) ^ 0x5412;
+    }
+    function makeCodewords(bytes, spec) {
+      var dataCw = spec[1], ecLen = spec[2], numBlocks = spec[3];
+      var bits = [];
+      pushBits(bits, 0x4, 4); /* Byte mode */
+      pushBits(bits, bytes.length, 8);
+      for (var i = 0; i < bytes.length; i++) pushBits(bits, bytes[i], 8);
+      var maxBits = dataCw * 8;
+      var term = Math.min(4, maxBits - bits.length);
+      pushBits(bits, 0, term);
+      while (bits.length % 8 !== 0) bits.push(0);
+      var data = [];
+      for (var b = 0; b < bits.length; b += 8) {
+        var v = 0;
+        for (var k = 0; k < 8; k++) v = (v << 1) | bits[b + k];
+        data.push(v);
+      }
+      var pad = 0xec;
+      while (data.length < dataCw) {
+        data.push(pad);
+        pad = pad === 0xec ? 0x11 : 0xec;
+      }
+      var blockSize = Math.floor(dataCw / numBlocks);
+      var dataBlocks = [], ecBlocks = [];
+      var off = 0;
+      for (var bl = 0; bl < numBlocks; bl++) {
+        var chunk = data.slice(off, off + blockSize);
+        off += blockSize;
+        dataBlocks.push(chunk);
+        ecBlocks.push(rsEncode(chunk, ecLen));
+      }
+      var out = [];
+      for (var p = 0; p < blockSize; p++) {
+        for (var bl2 = 0; bl2 < numBlocks; bl2++) out.push(dataBlocks[bl2][p]);
+      }
+      for (var q = 0; q < ecLen; q++) {
+        for (var bl3 = 0; bl3 < numBlocks; bl3++) out.push(ecBlocks[bl3][q]);
+      }
+      return out;
+    }
+    function buildBase(ver, align) {
+      var size = ver * 4 + 17;
+      var mod = Array.from({ length: size }, function () { return new Array(size).fill(0); });
+      var fn = Array.from({ length: size }, function () { return new Array(size).fill(false); });
+      function setFn(r, c, v) {
+        if (r < 0 || c < 0 || r >= size || c >= size) return;
+        mod[r][c] = v ? 1 : 0;
+        fn[r][c] = true;
+      }
+      function finder(tr, tc) {
+        for (var r = -1; r <= 7; r++) {
+          for (var c = -1; c <= 7; c++) {
+            var rr = tr + r, cc = tc + c;
+            if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
+            var on = (r >= 0 && r <= 6 && (c === 0 || c === 6)) ||
+                     (c >= 0 && c <= 6 && (r === 0 || r === 6)) ||
+                     (r >= 2 && r <= 4 && c >= 2 && c <= 4);
+            setFn(rr, cc, on);
+          }
+        }
+      }
+      finder(0, 0);
+      finder(0, size - 7);
+      finder(size - 7, 0);
+      for (var i = 0; i < align.length; i++) {
+        for (var j = 0; j < align.length; j++) {
+          if ((i === 0 && j === 0) || (i === 0 && j === align.length - 1) || (i === align.length - 1 && j === 0)) continue;
+          var cr = align[i], cc = align[j];
+          for (var dr = -2; dr <= 2; dr++) {
+            for (var dc = -2; dc <= 2; dc++) {
+              setFn(cr + dr, cc + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+            }
+          }
+        }
+      }
+      for (var t = 8; t < size - 8; t++) {
+        if (!fn[6][t]) setFn(6, t, t % 2 === 0);
+        if (!fn[t][6]) setFn(t, 6, t % 2 === 0);
+      }
+      setFn(size - 8, 8, true); /* Dark module */
+      /* Reserve format areas */
+      for (var f = 0; f <= 8; f++) {
+        if (!fn[8][f]) setFn(8, f, false);
+        if (!fn[f][8]) setFn(f, 8, false);
+      }
+      for (var f2 = 0; f2 < 8; f2++) {
+        setFn(8, size - 1 - f2, false);
+        if (f2 < 7) setFn(size - 1 - f2, 8, false);
+      }
+      return { size: size, mod: mod, fn: fn };
+    }
+    function applyFormat(mod, size, mask) {
+      var fmt = formatBits(mask);
+      for (var i = 0; i <= 5; i++) mod[8][i] = (fmt >> i) & 1;
+      mod[8][7] = (fmt >> 6) & 1;
+      mod[8][8] = (fmt >> 7) & 1;
+      mod[7][8] = (fmt >> 8) & 1;
+      for (var j = 9; j < 15; j++) mod[14 - j][8] = (fmt >> j) & 1;
+      for (var k = 0; k < 8; k++) mod[size - 1 - k][8] = (fmt >> k) & 1;
+      for (var m = 8; m < 15; m++) mod[8][size - 15 + m] = (fmt >> m) & 1;
+      mod[size - 8][8] = 1;
+    }
+    function maskFn(mask, r, c) {
+      switch (mask) {
+        case 0: return (r + c) % 2 === 0;
+        case 1: return r % 2 === 0;
+        case 2: return c % 3 === 0;
+        case 3: return (r + c) % 3 === 0;
+        case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+        case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+        case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+        default: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+      }
+    }
+    function penalty(mod, size) {
+      var p = 0, dark = 0;
+      for (var r = 0; r < size; r++) {
+        var run = 1;
+        for (var c = 1; c < size; c++) {
+          if (mod[r][c] === mod[r][c - 1]) { run++; if (run === 5) p += 3; else if (run > 5) p += 1; }
+          else run = 1;
+        }
+        var runC = 1;
+        for (var c2 = 1; c2 < size; c2++) {
+          if (mod[c2][r] === mod[c2 - 1][r]) { runC++; if (runC === 5) p += 3; else if (runC > 5) p += 1; }
+          else runC = 1;
+        }
+        for (var k = 0; k < size; k++) if (mod[r][k]) dark++;
+      }
+      for (var r2 = 0; r2 < size - 1; r2++) {
+        for (var c3 = 0; c3 < size - 1; c3++) {
+          var s = mod[r2][c3] + mod[r2][c3 + 1] + mod[r2 + 1][c3] + mod[r2 + 1][c3 + 1];
+          if (s === 0 || s === 4) p += 3;
+        }
+      }
+      var pct = Math.abs((dark * 100) / (size * size) - 50);
+      p += Math.floor(pct / 5) * 10;
+      return p;
+    }
+    function encode(text) {
+      var bytes = toBytes(text);
+      var spec = null;
+      for (var v = 1; v < SPECS.length; v++) {
+        if (bytes.length + 2 <= SPECS[v][1]) { spec = SPECS[v]; break; }
+      }
+      if (!spec) throw new Error("QR payload too long");
+      var codewords = makeCodewords(bytes, spec);
+      var bits = [];
+      for (var i = 0; i < codewords.length; i++) pushBits(bits, codewords[i], 8);
+      var base = buildBase(spec[0], spec[4]);
+      var size = base.size, idx = 0, up = true;
+      for (var col = size - 1; col > 0; col -= 2) {
+        if (col === 6) col--;
+        for (var rowStep = 0; rowStep < size; rowStep++) {
+          var r = up ? size - 1 - rowStep : rowStep;
+          for (var dc = 0; dc < 2; dc++) {
+            var c = col - dc;
+            if (!base.fn[r][c]) {
+              base.mod[r][c] = idx < bits.length ? bits[idx++] : 0;
+            }
+          }
+        }
+        up = !up;
+      }
+      var bestMask = 0, bestPen = Infinity, bestMat = null;
+      for (var m = 0; m < 8; m++) {
+        var mat = base.mod.map(function (row) { return row.slice(); });
+        for (var rr = 0; rr < size; rr++) {
+          for (var cc = 0; cc < size; cc++) {
+            if (!base.fn[rr][cc] && maskFn(m, rr, cc)) mat[rr][cc] ^= 1;
+          }
+        }
+        applyFormat(mat, size, m);
+        var pen = penalty(mat, size);
+        if (pen < bestPen) { bestPen = pen; bestMask = m; bestMat = mat; }
+      }
+      return { size: size, matrix: bestMat, mask: bestMask, version: spec[0] };
+    }
+    function toSVG(text, margin) {
+      var qr = encode(text);
+      var q = typeof margin === "number" ? margin : 3;
+      var dim = qr.size + q * 2;
+      var parts = [];
+      for (var r = 0; r < qr.size; r++) {
+        for (var c = 0; c < qr.size; c++) {
+          if (qr.matrix[r][c]) parts.push("M" + (c + q) + "," + (r + q) + "h1v1h-1z");
+        }
+      }
+      return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" role="img" aria-label="QR code for ' + text.replace(/"/g, "&quot;") + '"><rect width="' + dim + '" height="' + dim + '" fill="#ffffff"/><path d="' + parts.join("") + '" fill="#050811"/></svg>';
+    }
+    return { encode: encode, toSVG: toSVG };
+  })();
+
+  var CASHTAG = "$tommybomar";
+  var REF_STORAGE_KEY = "tetherx_upgrade_ref_v1";
+  var ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+  function genRefId() {
+    var arr = new Uint8Array(4);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else {
+      for (var i = 0; i < 4; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    var out = "TX-";
+    for (var j = 0; j < 4; j++) out += ALPHABET[arr[j] % ALPHABET.length];
+    return out;
+  }
+
+  function loadRefId() {
+    try {
+      var saved = window.sessionStorage.getItem(REF_STORAGE_KEY);
+      if (saved && /^TX-[A-Z0-9]{4}$/.test(saved)) return saved;
+    } catch (err) {}
+    var fresh = genRefId();
+    try { window.sessionStorage.setItem(REF_STORAGE_KEY, fresh); } catch (err) {}
+    return fresh;
+  }
+
+  function copyText(text, btn, labelDone) {
+    var orig = btn.textContent;
+    function done() {
+      btn.textContent = labelDone || "Copied!";
+      setTimeout(function () { btn.textContent = orig; }, 1400);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function () {
+        btn.textContent = "Select & Copy";
+        setTimeout(function () { btn.textContent = orig; }, 1600);
+      });
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); done(); } catch (err) {}
+      document.body.removeChild(ta);
+    }
+  }
+
+  var state = {
+    plan: "pro",
+    amount: "9.99",
+    label: "Pro Lifetime",
+    refId: loadRefId()
+  };
+
+  var tierBtns = Array.prototype.slice.call(document.querySelectorAll(".tier-btn[data-plan]"));
+  var qrContainer = document.getElementById("qr-container");
+  var qrUrlLabel = document.getElementById("qr-url-label");
+  var planHeading = document.getElementById("selected-plan-heading");
+  var cashOpenBtn = document.getElementById("cash-open-btn");
+  var refIdText = document.getElementById("ref-id-text");
+  var emailInput = document.getElementById("buyer-email");
+  var noteCode = document.getElementById("payment-note-code");
+  var stepAmount = document.getElementById("step-amount");
+  var stepNote = document.getElementById("step-note");
+
+  function currentNote() {
+    var email = (emailInput && emailInput.value || "").trim();
+    return state.refId + " " + (email || "your@email.com");
+  }
+
+  function render() {
+    var url = "https://cash.app/" + CASHTAG + "/" + state.amount;
+    if (qrContainer) qrContainer.innerHTML = QR.toSVG(url, 3);
+    if (qrUrlLabel) qrUrlLabel.textContent = url;
+    if (planHeading) planHeading.textContent = state.label + " \u2014 $" + state.amount + " via Cash App";
+    if (cashOpenBtn) {
+      cashOpenBtn.setAttribute("href", url);
+      cashOpenBtn.textContent = "Pay $" + state.amount + " with Cash App";
+    }
+    if (refIdText) refIdText.textContent = state.refId;
+    var note = currentNote();
+    if (noteCode) noteCode.textContent = note;
+    if (stepAmount) stepAmount.textContent = "$" + state.amount;
+    if (stepNote) stepNote.textContent = note;
+    tierBtns.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-plan") === state.plan ? "true" : "false");
+    });
+  }
+
+  tierBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.plan = btn.getAttribute("data-plan") || "pro";
+      state.amount = btn.getAttribute("data-amount") || "9.99";
+      state.label = btn.getAttribute("data-label") || "Pro Lifetime";
+      render();
+    });
+  });
+
+  if (emailInput) {
+    emailInput.addEventListener("input", render);
+  }
+
+  var regenBtn = document.getElementById("regen-ref-btn");
+  if (regenBtn) {
+    regenBtn.addEventListener("click", function () {
+      state.refId = genRefId();
+      try { window.sessionStorage.setItem(REF_STORAGE_KEY, state.refId); } catch (err) {}
+      render();
+    });
+  }
+
+  var copyTagBtn = document.getElementById("copy-cashtag-btn");
+  if (copyTagBtn) {
+    copyTagBtn.addEventListener("click", function () { copyText(CASHTAG, copyTagBtn, "Copied $tommybomar!"); });
+  }
+
+  var copyNoteBtn = document.getElementById("copy-note-btn");
+  if (copyNoteBtn) {
+    copyNoteBtn.addEventListener("click", function () { copyText(currentNote(), copyNoteBtn, "Note Copied!"); });
+  }
+
+  /* Support ?plan=pro|supporter|team pre-selection */
+  try {
+    var params = new URLSearchParams(window.location.search);
+    var requested = (params.get("plan") || "").toLowerCase();
+    var match = tierBtns.find(function (b) { return b.getAttribute("data-plan") === requested; });
+    if (match) {
+      state.plan = match.getAttribute("data-plan");
+      state.amount = match.getAttribute("data-amount");
+      state.label = match.getAttribute("data-label");
+    }
+  } catch (err) {}
+
+  render();
+})();
+</script>
+</body>
+</html>

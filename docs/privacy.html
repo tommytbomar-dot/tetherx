@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy Policy — TetherX</title>
+<meta name="description" content="TetherX zero-telemetry privacy policy with explicit Android VpnService and iOS NEPacketTunnelProvider disclosures and offline Ed25519 licensing details.">
+<meta name="theme-color" content="#050811">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/privacy.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TetherX">
+<meta property="og:title" content="Privacy Policy — TetherX">
+<meta property="og:description" content="Zero-telemetry privacy policy with explicit Android VpnService and iOS NEPacketTunnelProvider disclosures and offline Ed25519 licensing details.">
+<meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/privacy.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Privacy Policy — TetherX">
+<meta name="twitter:description" content="Zero-telemetry privacy policy for TetherX across Windows, macOS, Linux, Android, and iOS.">
+<meta name="twitter:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<style>
+  :root {
+    --void: #050811;
+    --bg: #080d1a;
+    --panel: rgba(15, 22, 41, 0.9);
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-soft: #bae6fd;
+    --accent-dim: rgba(56, 189, 248, 0.12);
+    --ok: #34d399;
+    --ok-dim: rgba(52, 211, 153, 0.12);
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--text); font-family: var(--sans); line-height: 1.65;
+    background:
+      radial-gradient(ellipse 760px 420px at 50% -100px, rgba(56, 189, 248, 0.13), transparent 70%),
+      linear-gradient(180deg, var(--void) 0%, var(--bg) 55%, var(--void) 100%);
+    min-height: 100vh;
+  }
+  a { color: var(--accent-soft); }
+  header.topbar {
+    position: sticky; top: 0; z-index: 30;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: rgba(5, 8, 17, 0.8); border-bottom: 1px solid var(--border);
+  }
+  nav.nav {
+    max-width: 880px; margin: 0 auto; padding: 14px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .brand { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; color: var(--text); font-weight: 800; font-size: 17px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center;
+    background: var(--accent-dim); border: 1px solid rgba(56, 189, 248, 0.42);
+  }
+  .nav-links { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13.5px; }
+  .nav-links a { text-decoration: none; color: var(--muted); }
+  .nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--accent-soft); }
+  main { max-width: 880px; margin: 0 auto; padding: 44px 22px 60px; }
+  .eyebrow {
+    display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--ok-dim); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--ok);
+  }
+  h1 { font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.02em; margin: 14px 0 8px; line-height: 1.15; }
+  .meta { color: var(--muted); font-size: 13.5px; margin-bottom: 24px; }
+  .summary-box {
+    background: var(--panel); border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 16px;
+    padding: 20px 22px; margin-bottom: 28px;
+  }
+  .summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 10px; }
+  .summary-item b { display: block; color: var(--ok); font-size: 15px; }
+  .summary-item span { font-size: 13px; color: var(--muted); }
+  section.block {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+    padding: 24px; margin-bottom: 18px;
+  }
+  section.block h2 { margin: 0 0 10px; font-size: 20px; color: var(--text); }
+  section.block p, section.block li { color: #cbd5e1; font-size: 14.8px; }
+  section.block ul { padding-left: 20px; margin: 8px 0 0; }
+  section.block li { margin-bottom: 6px; }
+  code {
+    font-family: var(--mono); font-size: 12.6px; color: var(--accent-soft);
+    background: rgba(4, 7, 15, 0.85); border: 1px solid var(--border);
+    padding: 1px 6px; border-radius: 5px;
+  }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13.8px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:last-child td { border-bottom: 0; }
+  footer {
+    border-top: 1px solid var(--border); padding: 26px 22px; text-align: center;
+    color: var(--muted); font-size: 13px;
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="nav" aria-label="Primary navigation">
+      <a class="brand" href="index.html">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M4 7.5H20M12 7.5V19" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M16.5 14L20.5 18M20.5 14L16.5 18" stroke="#818cf8" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span>TetherX</span>
+      </a>
+      <div class="nav-links">
+        <a href="index.html">Downloads</a>
+        <a href="upgrade.html">Upgrade</a>
+        <a href="ios.html">iOS Guide</a>
+        <a href="privacy.html" aria-current="page">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/tommytbomar-dot/tetherx">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <span class="eyebrow">Zero-Telemetry Architecture</span>
+    <h1>Privacy Policy</h1>
+    <p class="meta">Applies to TetherX Android (<code>dev.tetherx.app</code>), iOS (<code>dev.tetherx.ios</code>), Windows, macOS, and Linux &bull; Effective December 24, 2026 &bull; Version 1.5.0</p>
+
+    <div class="summary-box">
+      <strong style="font-size:15px">Short Version: TetherX collects nothing.</strong>
+      <div class="summary-grid">
+        <div class="summary-item"><b>No Data Collected</b><span>Zero accounts, analytics, ads, or crash SDKs.</span></div>
+        <div class="summary-item"><b>No Remote VPN Servers</b><span>All routing stays strictly local between your devices.</span></div>
+        <div class="summary-item"><b>No Traffic Logging</b><span>We cannot see, store, or sell your browsing activity.</span></div>
+        <div class="summary-item"><b>No License Phone-Home</b><span>Pro keys verify locally via Ed25519 cryptography.</span></div>
+      </div>
+    </div>
+
+    <section class="block" id="data-collection">
+      <h2>1. Data Collection, Sharing &amp; Sale</h2>
+      <p>TetherX does <strong>not</strong> collect, transmit, store on remote servers, sell, or share personal information, device identifiers, IP addresses, DNS histories, or network traffic with TetherX or any third-party advertising, analytics, or tracking service.</p>
+      <ul>
+        <li>No user account, sign-in, email address, or phone number is required to use TetherX.</li>
+        <li>No third-party telemetry, crash-reporting, or ad SDKs are bundled in any TetherX build.</li>
+        <li><code>android:allowBackup="false"</code> and Android 12+ <code>dataExtractionRules</code> (device-to-device transfer and cloud backup exclusions) are enabled on Android so local settings, keys, and diagnostics are not automatically uploaded to cloud backups or transferred unexpectedly.</li>
+      </ul>
+    </section>
+
+    <section class="block" id="android-vpn">
+      <h2>2. Android <code>VpnService</code> Disclosure (Google Play Compliance)</h2>
+      <p>TetherX uses Android's standard <code>android.net.VpnService</code> API strictly as a <strong>local device-to-device networking tool</strong>. TetherX is <strong>not</strong> a commercial VPN service and operates <strong>zero remote VPN servers</strong>.</p>
+      <ul>
+        <li><strong><code>TetherXService</code>:</strong> Used solely when the user explicitly enables <em>Reverse Tether</em>, <em>Virtual LAN</em> (<code>10.214.0.0/24</code>), or <em>Per-App Split Tunneling</em> to route packets between the Android device and the user's paired computer over USB (ADB/AOA) or encrypted local Wi-Fi.</li>
+        <li><strong><code>ClientVpnService</code> (Android 10+ &amp; Android TV):</strong> Used solely when the user enables <em>Client Mode</em> to route traffic through another user-owned TetherX host device over a local SOCKS5 tunnel powered by <code>hev-socks5-tunnel</code>.</li>
+        <li><strong>No traffic inspection or remote logging:</strong> Packets are forwarded directly to the destination selected by your device or your chosen encrypted DNS resolver. TetherX does not log, store, or transmit packet payloads or browsing destinations to any TetherX-operated server.</li>
+        <li><strong>No background activation without consent:</strong> Android displays the system VPN consent dialog and persistent foreground notification whenever a tunnel is active.</li>
+      </ul>
+    </section>
+
+    <section class="block" id="android-permissions">
+      <h2>3. Android Permissions &amp; <code>QUERY_ALL_PACKAGES</code></h2>
+      <table>
+        <thead>
+          <tr><th>Permission</th><th>Purpose</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>QUERY_ALL_PACKAGES</code></td>
+            <td><strong>Removed in Google Play builds.</strong> The Play Store build flavor replaces broad package visibility with scoped launcher <code>&lt;queries&gt;</code> strictly on-device so you can pick installed apps for Split Tunneling. App lists never leave your device.</td>
+          </tr>
+          <tr>
+            <td><code>NEARBY_WIFI_DEVICES</code> (<code>neverForLocation</code>)</td>
+            <td>Creates and manages the local Wi-Fi Direct hotspot so guest devices can connect. Never used to derive physical location.</td>
+          </tr>
+          <tr>
+            <td><code>ACCESS_FINE_LOCATION</code> (Android 12 &amp; lower only)</td>
+            <td>Required by older Android OS versions strictly to initialize Wi-Fi Direct groups (<code>maxSdkVersion="32"</code>). Location data is never stored or transmitted.</td>
+          </tr>
+          <tr>
+            <td><code>FOREGROUND_SERVICE_CONNECTED_DEVICE</code> &amp; <code>POST_NOTIFICATIONS</code></td>
+            <td>Keeps the active USB/Wi-Fi tether or tunnel reliable in the background and shows a clear status/stop notification.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="block" id="ios-vpn">
+      <h2>4. Apple iOS <code>NEPacketTunnelProvider</code> Disclosure</h2>
+      <p>The TetherX iOS companion app (<code>dev.tetherx.ios</code>) and its network extension (<code>dev.tetherx.ios.tunnel</code>) use Apple's <code>NEPacketTunnelProvider</code> framework solely to establish a <strong>local routing and HTTP/HTTPS proxy tunnel</strong> to the local TetherX host IP and port configured by the user (default <code>192.168.49.1:8282</code>).</p>
+      <ul>
+        <li>No traffic is ever forwarded to TetherX-controlled cloud servers or third-party proxy relays.</li>
+        <li>No analytics, advertising identifiers (IDFA), or usage metrics are collected.</li>
+        <li>If you install the optional local <code>.mobileconfig</code> Wi-Fi setup profile generated by your TetherX host, it remains entirely on your device and can be removed at any time in <strong>Settings &rarr; General &rarr; VPN &amp; Device Management</strong>.</li>
+      </ul>
+    </section>
+
+    <section class="block" id="dns">
+      <h2>5. Encrypted DNS &amp; Local Diagnostics</h2>
+      <ul>
+        <li><strong>DNS resolution:</strong> When phone-routed encrypted DNS is enabled, queries are sent directly over encrypted DNS-over-HTTPS (DoH) or DNS-over-TLS (DoT) to your configured resolver (for example <code>1.1.1.1</code> or <code>8.8.8.8</code>), governed by that resolver's own privacy policy.</li>
+        <li><strong>Diagnostic logs (<code>tetherx doctor</code>):</strong> Logs remain strictly on your device. If you choose to export a diagnostic bundle, sensitive identifiers are redacted locally and nothing is uploaded automatically.</li>
+      </ul>
+    </section>
+
+    <section class="block" id="licensing">
+      <h2>6. Offline Ed25519 License Verification</h2>
+      <p>TetherX Pro lifetime license keys (<code>TXPRO-1.&lt;payload&gt;.&lt;signature&gt;</code>) are verified <strong>100% offline</strong> inside the TetherX application using an embedded Ed25519 public key. TetherX never sends license keys, device serials, or activation pings to any remote server.</p>
+      <p>If you choose to purchase a Pro key via <strong>Cash App (<code>$tommybomar</code>)</strong>, your payment note (containing your self-generated reference ID such as <code>TX-XXXX</code> and optional delivery email) is handled by Cash App under Block, Inc.'s privacy policy and used <strong>solely to generate and deliver your offline <code>TXPRO-1</code> license key</strong>. We do not add buyers to marketing lists, sell or share contact details, or link payment notes to app network traffic. Optional payments via GitHub Sponsors are likewise governed by GitHub's privacy policy.</p>
+    </section>
+
+    <section class="block" id="children-contact">
+      <h2>7. Children's Privacy, Changes &amp; Contact</h2>
+      <p>Because TetherX collects no personal information from anyone, it does not knowingly collect personal information from children under 13 (or the equivalent minimum age in your jurisdiction). If this Privacy Policy is updated, the revised version and effective date will be published at this URL and announced alongside new releases.</p>
+      <p>For questions, support requests, or privacy inquiries, please open an issue at <a href="https://github.com/tommytbomar-dot/tetherx/issues">github.com/tommytbomar-dot/tetherx/issues</a>.</p>
+    </section>
+  </main>
+
+  <footer>
+    TetherX v1.5.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="upgrade.html">Upgrade</a> &bull; <a href="ios.html">iOS Guide</a> &bull; <a href="terms.html">Terms</a> &bull; <a href="https://github.com/tommytbomar-dot/tetherx">Releases &amp; Issues</a>
+  </footer>
+</body>
+</html>

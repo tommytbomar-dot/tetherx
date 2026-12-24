@@ -1,0 +1,22 @@
+{
+  "name": "TetherX — Private USB & Wireless Tethering",
+  "short_name": "TetherX",
+  "description": "Fast, private USB and wireless tethering with encrypted DoH/DoT DNS, reverse tether, AI-agent MCP server, and zero telemetry.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#050811",
+  "theme_color": "#050811",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}
