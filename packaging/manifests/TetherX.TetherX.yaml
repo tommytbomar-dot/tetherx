@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: TetherX.TetherX
-PackageVersion: 1.5.0
+PackageVersion: 1.5.1
 PackageLocale: en-US
 Publisher: TetherX
 PublisherUrl: https://tommytbomar-dot.github.io/tetherx/
@@ -22,8 +22,8 @@ Installers:
   - Architecture: x64
     InstallerType: inno
     Scope: user
-    InstallerUrl: https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-Setup-1.5.0-x64.exe
-    InstallerSha256: 0460A946152E366514F687BEE34126A0D56AEA130836C130470A821190C4F6FA
+    InstallerUrl: https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-Setup-1.5.1-x64.exe
+    InstallerSha256: 15C405F3B6B079580146E6EA1BA071711A998C536C10D32CC12BFC029E739566
     InstallerSwitches:
       Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
       SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /SP-

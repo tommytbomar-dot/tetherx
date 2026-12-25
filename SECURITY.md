@@ -29,7 +29,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\TetherX-Setup-1.5.0-x64.exe -Algorithm SHA256
+Get-FileHash .\TetherX-Setup-1.5.1-x64.exe -Algorithm SHA256
 ```
 
 The 1-line Linux/macOS installer (`https://tommytbomar-dot.github.io/tetherx/install.sh`) verifies `SHA256SUMS.txt` automatically and aborts on any mismatch.

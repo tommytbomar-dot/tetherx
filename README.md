@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/og-card.png" alt="TetherX v1.5.0 — Private USB & Wireless Tethering" width="100%" />
+<img src="docs/og-card.png" alt="TetherX v1.5.1 — Private USB & Wireless Tethering" width="100%" />
 
 # TetherX
 
 **Unlimited USB tethering free forever. One-time $9.99 Pro unlocking 13+ wireless, bonding, routing, and privacy superpowers — zero bloat, zero subscriptions, zero telemetry.**
 
-[![Release v1.5.0](https://img.shields.io/badge/Release-v1.5.0-38bdf8?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.5.0)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=flat-square)](#downloads-v150)
+[![Release v1.5.1](https://img.shields.io/badge/Release-v1.5.1-38bdf8?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.5.1)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=flat-square)](#downloads-v151)
 [![Zero Telemetry](https://img.shields.io/badge/Telemetry-0%20Bytes-34d399?style=flat-square)](https://tommytbomar-dot.github.io/tetherx/privacy.html)
-[![SHA-256 Verified](https://img.shields.io/badge/Checksums-SHA--256%20Verified-fbbf24?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/SHA256SUMS.txt)
+[![SHA-256 Verified](https://img.shields.io/badge/Checksums-SHA--256%20Verified-fbbf24?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/SHA256SUMS.txt)
 
 [Website & Download Center](https://tommytbomar-dot.github.io/tetherx/) &bull; [Upgrade to Pro ($9.99 One-Time)](https://tommytbomar-dot.github.io/tetherx/upgrade.html) &bull; [iOS Setup Guide](https://tommytbomar-dot.github.io/tetherx/ios.html) &bull; [Privacy Policy](https://tommytbomar-dot.github.io/tetherx/privacy.html) &bull; [Report an Issue](https://github.com/tommytbomar-dot/tetherx/issues)
 
@@ -89,7 +89,7 @@ tetherx activate "TXPRO-1.<payload>.<signature>"
 
 ---
 
-## Downloads (v1.5.0)
+## Downloads (v1.5.1)
 
 **1-Line Linux / macOS Installer (SHA-256 verified automatically):**
 
@@ -99,17 +99,17 @@ curl -fsSL https://tommytbomar-dot.github.io/tetherx/install.sh | sh
 
 | Platform | Asset | Download |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | Installer (recommended, per-user) | [TetherX-Setup-1.5.0-x64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-Setup-1.5.0-x64.exe) |
-| **Windows 10/11 (x64)** | Portable standalone CLI | [tetherx-windows-amd64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx-windows-amd64.exe) |
-| **macOS 12+ (Universal)** | App bundle (Apple Silicon + Intel) | [TetherX-1.5.0-universal.dmg](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-1.5.0-universal.dmg) |
-| **macOS 12+ (Apple Silicon)** | Standalone `arm64` CLI | [tetherx-macos-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx-macos-arm64) |
-| **macOS 12+ (Intel)** | Standalone `amd64` CLI | [tetherx-macos-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx-macos-amd64) |
-| **Linux (Debian/Ubuntu)** | `.deb` package (desktop entry + rules) | [tetherx_1.5.0_amd64.deb](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx_1.5.0_amd64.deb) |
-| **Linux (`amd64` + AOA)** | Standalone binary | [tetherx-linux-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx-linux-amd64) |
-| **Linux (`arm64`)** | Standalone binary | [tetherx-linux-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/tetherx-linux-arm64) |
-| **Android 8.0+ / TV** | Direct companion APK | [TetherX-1.5.0-android.apk](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-1.5.0-android.apk) |
-| **iPhone & iPad (iOS 16+)** | AltStore / SideStore IPA (FREE) | [TetherX-1.5.0-iOS-unsigned.ipa](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/TetherX-1.5.0-iOS-unsigned.ipa) |
-| **Checksums & Metadata** | Integrity manifest | [SHA256SUMS.txt](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/SHA256SUMS.txt) &bull; [latest.json](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.0/latest.json) |
+| **Windows 10/11 (x64)** | Installer (recommended, per-user) | [TetherX-Setup-1.5.1-x64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-Setup-1.5.1-x64.exe) |
+| **Windows 10/11 (x64)** | Portable standalone CLI | [tetherx-windows-amd64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-windows-amd64.exe) |
+| **macOS 12+ (Universal)** | App bundle (Apple Silicon + Intel) | [TetherX-1.5.1-universal.dmg](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-universal.dmg) |
+| **macOS 12+ (Apple Silicon)** | Standalone `arm64` CLI | [tetherx-macos-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-macos-arm64) |
+| **macOS 12+ (Intel)** | Standalone `amd64` CLI | [tetherx-macos-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-macos-amd64) |
+| **Linux (Debian/Ubuntu)** | `.deb` package (desktop entry + rules) | [tetherx_1.5.1_amd64.deb](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx_1.5.1_amd64.deb) |
+| **Linux (`amd64` + AOA)** | Standalone binary | [tetherx-linux-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-linux-amd64) |
+| **Linux (`arm64`)** | Standalone binary | [tetherx-linux-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-linux-arm64) |
+| **Android 8.0+ / TV** | Direct companion APK | [TetherX-1.5.1-android.apk](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-android.apk) |
+| **iPhone & iPad (iOS 16+)** | AltStore / SideStore IPA (FREE) | [TetherX-1.5.1-iOS-unsigned.ipa](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-iOS-unsigned.ipa) |
+| **Checksums & Metadata** | Integrity manifest | [SHA256SUMS.txt](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/SHA256SUMS.txt) &bull; [latest.json](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/latest.json) |
 
 > **iOS $0 Instant Setup:** On iPhone or iPad joined to a TetherX host's Wi-Fi Direct network, open `http://192.168.49.1:8282/tetherx.mobileconfig` in Safari — no computer or Apple Developer account needed. See the [iOS Setup Guide](https://tommytbomar-dot.github.io/tetherx/ios.html).
 
@@ -129,7 +129,7 @@ curl -fsSL https://tommytbomar-dot.github.io/tetherx/install.sh | sh
 ## Quickstart
 
 ### 1. Free USB Tethering (All Platforms)
-1. Install **TetherX** on your Android phone (`TetherX-1.5.0-android.apk`) and enable **USB Debugging** in Developer Options.
+1. Install **TetherX** on your Android phone (`TetherX-1.5.1-android.apk`) and enable **USB Debugging** in Developer Options.
 2. Connect your phone via USB and run `tetherx open` (or launch **TetherX** from Applications / Start Menu).
 3. Point browsers or apps at `127.0.0.1:8080` (HTTP) / `127.0.0.1:1080` (SOCKS5) — or unlock Pro for 1-click system Auto-Proxy and full Linux `tetherx0` TUN routing.
 

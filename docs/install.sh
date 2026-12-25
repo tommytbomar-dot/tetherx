@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://tommytbomar-dot.github.io/tetherx/install.sh | sh
 # Optional environment variables:
-#   TETHERX_VERSION=v1.5.0      Pin a specific release tag (leading 'v' optional)
+#   TETHERX_VERSION=v1.5.1      Pin a specific release tag (leading 'v' optional)
 #   TETHERX_INSTALL_DIR=PATH    Override target directory (default: /usr/local/bin)
 set -eu
 
@@ -103,7 +103,7 @@ resolve_latest_tag() {
   err "Could not resolve the latest TetherX release tag from GitHub."
   err "No release may be published yet, or GitHub API may be rate-limited."
   err "Check: ${RELEASES_URL}/latest"
-  err "Or pin a version: TETHERX_VERSION=v1.5.0 sh install.sh"
+  err "Or pin a version: TETHERX_VERSION=v1.5.1 sh install.sh"
   exit 1
 }
 

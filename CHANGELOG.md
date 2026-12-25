@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1 (2026-12-25)
+
+### Fixed
+- **Mutual `HELLO`/`HELLO_ACK` Handshake Race (Go & Android):** fixed a race condition where a peer `HELLO` arriving right after `HELLO_ACK` was dropped on desktop and failed to mark the Android session connected, causing the phone UI to stay on `"No link"` and desktop `peer_stats` telemetry to remain empty while USB traffic flowed. Both sides now complete the handshake deterministically, restoring live throughput, latency, battery, and 5G/LTE signal telemetry.
+- **Quieted Expected TLS Rejection Logs (Android):** downgraded expected `SSLHandshakeException` rejections during local hotspot neighbor probes from full stack-trace `Log.w` entries to concise single-line `Log.d` logs.
+
+### Added
+- **Verified External License Auto-Import (Android):** `ProLicenseManager` now checks app-specific external storage (`getExternalFilesDir(null)/license.key`) as a fail-closed fallback, cryptographically verifying the Ed25519 signature before atomically importing valid `TXPRO-1` keys into private app storage. Added optional `order_id` claim parsing.
+- **Repository & CI Hardening:** added `.github/ISSUE_TEMPLATE/config.yml`, published `CODE_OF_CONDUCT.md` (fixing the dead README link), removed duplicate tag-triggered iOS CI runs, made `build-android` a required release gate in `release.yml`, enabled GitHub Private Vulnerability Reporting, and scrubbed stale pre-paywall Actions artifacts and failed runs from the public portal.
+
 ## 1.5.0 (2026-12-24)
 
 ### Added

@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: TetherX Version
-      placeholder: "e.g. 1.5.0 (from `tetherx version` or app settings)"
+      placeholder: "e.g. 1.5.1 (from `tetherx version` or app settings)"
     validations:
       required: true
   - type: textarea
