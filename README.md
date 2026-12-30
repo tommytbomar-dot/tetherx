@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/og-card.png" alt="TetherX v1.6.0 — Private USB & Wireless Tethering" width="100%" />
+<img src="docs/og-card.png" alt="TetherX v1.7.0 — Private USB & Wireless Tethering" width="100%" />
 
 # TetherX
 
-**Unlimited USB tethering free forever. One-time $9.99 Pro unlocking 13+ wireless, bonding, routing, and privacy superpowers — zero bloat, zero subscriptions, zero telemetry.**
+**Unlimited USB tethering free forever. One-time $9.99 Pro unlocking wireless, bonding, routing, own-link RF placement, TetherDrop P2P, gaming, and privacy superpowers — zero bloat, zero subscriptions, zero telemetry.**
 
-[![Release v1.6.0](https://img.shields.io/badge/Release-v1.6.0-38bdf8?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.6.0)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=flat-square)](#downloads-v160)
+[![Release v1.7.0](https://img.shields.io/badge/Release-v1.7.0-38bdf8?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.7.0)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-818cf8?style=flat-square)](#downloads-v170)
 [![Zero Telemetry](https://img.shields.io/badge/Telemetry-0%20Bytes-34d399?style=flat-square)](https://tommytbomar-dot.github.io/tetherx/privacy.html)
-[![SHA-256 Verified](https://img.shields.io/badge/Checksums-SHA--256%20Verified-fbbf24?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/SHA256SUMS.txt)
+[![SHA-256 Verified](https://img.shields.io/badge/Checksums-SHA--256%20Verified-fbbf24?style=flat-square)](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/SHA256SUMS.txt)
 
 [Website & Download Center](https://tommytbomar-dot.github.io/tetherx/) &bull; [Upgrade to Pro ($9.99 One-Time)](https://tommytbomar-dot.github.io/tetherx/upgrade.html) &bull; [iOS Setup Guide](https://tommytbomar-dot.github.io/tetherx/ios.html) &bull; [OpenWrt Guide](https://tommytbomar-dot.github.io/tetherx/openwrt.html) &bull; [Privacy Policy](https://tommytbomar-dot.github.io/tetherx/privacy.html) &bull; [Report an Issue](https://github.com/tommytbomar-dot/tetherx/issues)
 
@@ -17,15 +17,25 @@
 
 ---
 
-## What's New in v1.6.0 — 5 Must-Have Upgrades
+## What's New in v1.7.0 — Spatial Deck, Own-Link RF Mapper & TetherDrop
 
-USB-to-Computer tethering remains **100% free forever** with zero disconnects and encrypted DNS. Every new v1.6.0 superpower below is included in **TetherX Pro ($9.99 one-time, PC + phone)** — and you can test everything free for 24 hours via `tetherx trial`.
+Try the **zero-install WebGL2 Spatial 3D Command Deck Simulator** live right on [**tommytbomar-dot.github.io/tetherx/#deck**](https://tommytbomar-dot.github.io/tetherx/#deck) — 6 shader modes, 5 instant own-link scenarios, interactive node inspection, shockwave pulses, and instant `1200x630` Proof Card PNG export in your browser with zero external CDNs.
 
-1. **Phone-Only Built-In WireGuard Server (`192.168.49.1:51820` + `/wg.conf` + QR) & 5 GHz Fast Wi-Fi Direct:** Full L3/UDP/iCloud/FaceTime/gaming tunnel for guests and travel routers with zero PC required, paired with automatic 5 GHz preferred-band Wi-Fi Direct negotiation (with automatic 2.4 GHz fallback).
-2. **Universal Mixed-Port Proxy (`:8282` phone / `:8080` desktop):** One port automatically detects and speaks HTTP, HTTPS `CONNECT`, and SOCKS5 — and on Android, port `:8282` also serves the Smart Guest Portal.
-3. **Happy Eyeballs v2 Dual-Stack Fast-Fail Dialer:** A 250ms IPv6/IPv4 connection race that instantly falls back to IPv4 whenever carrier or guest IPv6 routes stall.
-4. **`tetherx netcheck` Gaming, Voice, 4K & Captive-Portal Scorecard:** Live readiness diagnostics available across CLI (`tetherx netcheck`), HTTP API (`GET /api/netcheck`), MCP server (`tetherx mcp`), and the local Web UI.
-5. **Smart Guest Portal 2.0:** Zero-JS, zero-CDN offline inline-SVG QR deck served on `http://192.168.49.1:8282/` — Step 1 Wi-Fi QR + band badge, Step 2A WireGuard Full-Tunnel QR + `no-store` `/wg.conf` download, Step 2B zero-app `.mobileconfig` + Universal Mixed-Port address, and a live flow summary.
+USB-to-Computer tethering remains **100% free forever** with zero disconnects and encrypted DNS. Test every Pro superpower free for 24 hours via `tetherx trial`.
+
+1. **Own-Link RF Floorplan & Path-Loss Mapper:** Maps *only* your own TetherX link telemetry — your own cellular 5G NR RSRP/SINR/band and Wi-Fi Direct 5 GHz/2.4 GHz link dBm & excess path-loss attenuation dB — to locate your best room/window sweet-spot placement. Strictly own-link telemetry only; never scans third-party networks or surrounding environments.
+2. **TetherDrop P2P:** High-speed direct local file transfers across your own TetherX LAN / Wi-Fi Direct link with SHA-256 verification and zero cloud uploads.
+3. **Gaming Presets:** One-tap low-jitter profiles tuned for Steam Deck, Switch, PS5, Xbox, and competitive play — pairing Smooth QoS anti-bufferbloat, thermal headroom failover, and Happy Eyeballs v2 dual-stack fast-fail.
+4. **Proof Studio:** Export crisp `1200x630` PNG proof cards showing your own-link throughput, RTT, jitter, RSRP/SINR, excess path-loss, and thermal headroom locally on-device (or live in the browser simulator).
+5. **Interactive Spatial 3D Command Deck Simulator:** Pure vanilla WebGL2 (with seamless Canvas2D fallback) featuring `Lit`, `Lumen GI`, `Nanite`, `Thermal`, `RF Field`, and `Blueprint` shader modes.
+
+### Highlights Carried Forward from v1.6.0
+
+- **Phone-Only Built-In WireGuard Server (`192.168.49.1:51820` + `/wg.conf` + QR) & 5 GHz Fast Wi-Fi Direct:** Full L3/UDP/iCloud/FaceTime/gaming tunnel for guests and travel routers with zero PC required, paired with automatic 5 GHz preferred-band Wi-Fi Direct negotiation (with automatic 2.4 GHz fallback).
+- **Universal Mixed-Port Proxy (`:8282` phone / `:8080` desktop):** One port automatically detects and speaks HTTP, HTTPS `CONNECT`, and SOCKS5 — and on Android, port `:8282` also serves the Smart Guest Portal.
+- **Happy Eyeballs v2 Dual-Stack Fast-Fail Dialer:** A 250ms IPv6/IPv4 connection race that instantly falls back to IPv4 whenever carrier or guest IPv6 routes stall.
+- **`tetherx netcheck` Gaming, Voice, 4K & Captive-Portal Scorecard:** Live readiness diagnostics available across CLI (`tetherx netcheck`), HTTP API (`GET /api/netcheck`), MCP server (`tetherx mcp`), and the local Web UI.
+- **Smart Guest Portal 2.0:** Zero-JS, zero-CDN offline inline-SVG QR deck served on `http://192.168.49.1:8282/` — Step 1 Wi-Fi QR + band badge, Step 2A WireGuard Full-Tunnel QR + `no-store` `/wg.conf` download, Step 2B zero-app `.mobileconfig` + Universal Mixed-Port address, and a live flow summary.
 
 > **Leak-Hardened Guest DNS & Audit:** All upgrades pair with port-53 DNS capture into encrypted DoH/DoT resolvers, Privacy Shield filtering, and the `tetherx audit` (`GET /api/audit`) security & tunnel scorecard.
 
@@ -62,9 +72,9 @@ TetherX replaces clunky tethering apps, recurring subscriptions, and bloated Ele
 
 ### 22-Architecture Industry Synthesis
 
-TetherX v1.6.0 synthesizes proven engineering lessons from **22 industry tethering, proxy, VPN, and mesh architecture classes** into one cohesive native stack — described neutrally by protocol/pattern with zero cloud relays or bloat:
+TetherX v1.7.0 synthesizes proven engineering lessons from **22 industry tethering, proxy, VPN, and mesh architecture classes** into one cohesive native stack — described neutrally by protocol/pattern with zero cloud relays or bloat:
 
-| # | Industry Architecture Class | Core Lesson Synthesized | TetherX v1.6.0 Implementation |
+| # | Industry Architecture Class | Core Lesson Synthesized | TetherX v1.7.0 Implementation |
 | :---: | :--- | :--- | :--- |
 | 1 | **USB Debugging Forwarders (ADB-class)** | Rootless, reliable TCP stream forwarding | Unlimited Free USB ADB mode (zero disconnects) |
 | 2 | **USB Accessory Bridges (AOA-class)** | Driverless host bulk USB transport | Free USB AOA mode on Linux & Android |
@@ -105,6 +115,9 @@ TetherX v1.6.0 synthesizes proven engineering lessons from **22 industry tetheri
 | **Android TV Receiver (Client Mode)** | **Included Free** | **Included Free** |
 | **SHA-256 Verified Downloads & Ed25519-Signed Updates** | Included | Included |
 | **Phone-Only WireGuard Server (`192.168.49.1:51820`, `/wg.conf` + QR)** | — | **Unlocked** |
+| **Own-Link RF Floorplan & Path-Loss Mapper (Sweet-Spot Placement)** | — | **Unlocked** |
+| **TetherDrop P2P Local Transfers (Zero Cloud Hop)** | — | **Unlocked** |
+| **Gaming Presets & Proof Studio (`1200x630` PNG Cards)** | — | **Unlocked** |
 | **5 GHz Fast Wi-Fi Direct (auto 2.4 GHz fallback) & Smart Guest Portal 2.0** | — | **Unlocked** |
 | **Universal Mixed-Port Phone Proxy (`:8282` HTTP + HTTPS + SOCKS5 + Portal)** | — | **Unlocked** |
 | **Happy Eyeballs v2 Dual-Stack Fast-Fail Dialer (250ms race)** | — | **Unlocked** |
@@ -143,7 +156,7 @@ tetherx activate "TXPRO-1.<payload>.<signature>"
 
 ---
 
-## Downloads (v1.6.0)
+## Downloads (v1.7.0)
 
 **Package Managers & 1-Line Installers:**
 
@@ -161,18 +174,18 @@ curl -fsSL https://tommytbomar-dot.github.io/tetherx/install.sh | sh
 
 | Platform | Asset | Download |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | Installer (recommended, per-user) | [TetherX-Setup-1.6.0-x64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-Setup-1.6.0-x64.exe) |
-| **Windows 10/11 (x64)** | Portable standalone CLI | [tetherx-windows-amd64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-windows-amd64.exe) |
-| **macOS 12+ (Universal)** | App bundle (Apple Silicon + Intel) | [TetherX-1.6.0-universal.dmg](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-universal.dmg) |
-| **macOS 12+ (Apple Silicon)** | Standalone `arm64` CLI | [tetherx-macos-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-macos-arm64) |
-| **macOS 12+ (Intel)** | Standalone `amd64` CLI | [tetherx-macos-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-macos-amd64) |
-| **Linux (Debian/Ubuntu)** | `.deb` package (desktop entry + rules) | [tetherx_1.6.0_amd64.deb](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx_1.6.0_amd64.deb) |
-| **Linux (`amd64` + AOA)** | Standalone binary | [tetherx-linux-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-linux-amd64) |
-| **Linux (`arm64`)** | Standalone binary | [tetherx-linux-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-linux-arm64) |
-| **Android 8.0+ / TV** | Direct companion APK | [TetherX-1.6.0-android.apk](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-android.apk) |
-| **OpenWrt / GL.iNet Routers** | ARM64 `.ipk` (Beryl AX / Slate AX / Flint 2) | [tetherx_1.6.0_aarch64_generic.ipk](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx_1.6.0_aarch64_generic.ipk) ([Guide](https://tommytbomar-dot.github.io/tetherx/openwrt.html)) |
-| **iPhone & iPad (iOS 16+)** | AltStore / SideStore IPA (FREE) | [TetherX-1.6.0-iOS-unsigned.ipa](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-iOS-unsigned.ipa) ([1-Tap Source](https://tommytbomar-dot.github.io/tetherx/altstore-source.json)) |
-| **Checksums & Signatures** | Integrity + Ed25519 manifests | [SHA256SUMS.txt](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/SHA256SUMS.txt) &bull; [SHA256SUMS.txt.sig](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/SHA256SUMS.txt.sig) &bull; [latest.json](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/latest.json) &bull; [latest.json.sig](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/latest.json.sig) |
+| **Windows 10/11 (x64)** | Installer (recommended, per-user) | [TetherX-Setup-1.7.0-x64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/TetherX-Setup-1.7.0-x64.exe) |
+| **Windows 10/11 (x64)** | Portable standalone CLI | [tetherx-windows-amd64.exe](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-windows-amd64.exe) |
+| **macOS 12+ (Universal)** | App bundle (Apple Silicon + Intel) | [TetherX-1.7.0-universal.dmg](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/TetherX-1.7.0-universal.dmg) |
+| **macOS 12+ (Apple Silicon)** | Standalone `arm64` CLI | [tetherx-macos-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-macos-arm64) |
+| **macOS 12+ (Intel)** | Standalone `amd64` CLI | [tetherx-macos-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-macos-amd64) |
+| **Linux (Debian/Ubuntu)** | `.deb` package (desktop entry + rules) | [tetherx_1.7.0_amd64.deb](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx_1.7.0_amd64.deb) |
+| **Linux (`amd64` + AOA)** | Standalone binary | [tetherx-linux-amd64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-linux-amd64) |
+| **Linux (`arm64`)** | Standalone binary | [tetherx-linux-arm64](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-linux-arm64) |
+| **Android 8.0+ / TV** | Direct companion APK | [TetherX-1.7.0-android.apk](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/TetherX-1.7.0-android.apk) |
+| **OpenWrt / GL.iNet Routers** | ARM64 `.ipk` (Beryl AX / Slate AX / Flint 2) | [tetherx_1.7.0_aarch64_generic.ipk](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx_1.7.0_aarch64_generic.ipk) ([Guide](https://tommytbomar-dot.github.io/tetherx/openwrt.html)) |
+| **iPhone & iPad (iOS 16+)** | AltStore / SideStore IPA (FREE) | [TetherX-1.7.0-iOS-unsigned.ipa](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/TetherX-1.7.0-iOS-unsigned.ipa) ([1-Tap Source](https://tommytbomar-dot.github.io/tetherx/altstore-source.json)) |
+| **Checksums & Signatures** | Integrity + Ed25519 manifests | [SHA256SUMS.txt](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/SHA256SUMS.txt) &bull; [SHA256SUMS.txt.sig](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/SHA256SUMS.txt.sig) &bull; [latest.json](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/latest.json) &bull; [latest.json.sig](https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/latest.json.sig) |
 
 ### Measured Footprint & Live Performance
 
@@ -202,7 +215,7 @@ curl -fsSL https://tommytbomar-dot.github.io/tetherx/install.sh | sh
 ## Quickstart
 
 ### 1. Free USB Tethering (All Platforms)
-1. Install **TetherX** on your Android phone (`TetherX-1.6.0-android.apk`) and enable **USB Debugging** in Developer Options.
+1. Install **TetherX** on your Android phone (`TetherX-1.7.0-android.apk`) and enable **USB Debugging** in Developer Options.
 2. Connect your phone via USB and run `tetherx open` (or launch **TetherX** from Applications / Start Menu).
 3. Point browsers or apps at `127.0.0.1:8080` (Universal Mixed-Port — HTTP, HTTPS `CONNECT` & SOCKS5 auto-detect) or `127.0.0.1:1080` (SOCKS5) — or unlock Pro for 1-click system Auto-Proxy, full Linux `tetherx0` TUN routing, `tetherx netcheck`, and Phone-Only WireGuard.
 

@@ -1,6 +1,6 @@
 # Maintainer: TetherX <noreply@users.noreply.github.com>
 pkgname=tetherx-bin
-pkgver=1.6.0
+pkgver=1.7.0
 pkgrel=1
 pkgdesc="Private USB & Wireless Android/iOS-to-PC internet bridge with encrypted DNS"
 arch=('x86_64' 'aarch64')
@@ -12,8 +12,8 @@ provides=('tetherx')
 conflicts=('tetherx')
 source_x86_64=("tetherx-${pkgver}-linux-amd64::https://github.com/tommytbomar-dot/tetherx/releases/download/v${pkgver}/tetherx-linux-amd64")
 source_aarch64=("tetherx-${pkgver}-linux-arm64::https://github.com/tommytbomar-dot/tetherx/releases/download/v${pkgver}/tetherx-linux-arm64")
-sha256sums_x86_64=('fb23d325516e5b806e1bc1e6e62ecddfc658fba1b1e0ae6a94523ddb5d346408')
-sha256sums_aarch64=('13b45dfd698f6698920804f3dadc4cf8abb6f3a52a83d5baac87348b4a69c723')
+sha256sums_x86_64=('7ab41bf220ce8f27ab61cdd07480984b9467a4fd34174df0e9683b03f16f627b')
+sha256sums_aarch64=('4ad499c523688879d4e629b9b4e12751a7978e7d72bde86b6eb8fc5b8f73c706')
 
 package() {
   if [[ "$CARCH" == "aarch64" ]]; then

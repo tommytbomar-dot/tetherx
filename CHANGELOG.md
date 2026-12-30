@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.7.0] (2026-12-30)
+
+### Added
+- **Zero-Install Interactive WebGL2 Spatial 3D Command Deck Simulator (`docs/deck-demo.js`):** standalone zero-dependency WebGL2 3D viewport (with seamless Canvas2D fallback) featuring orbit/wheel/pinch camera controls, clickable 4-node telemetry inspector (`5G UE`, `TX CORE`, `HOST PC`, `LAN PEER`), `Pulse Shockwave` effect, 6 shader modes (`Lit`, `Lumen GI`, `Nanite`, `Thermal`, `RF Field`, `Blueprint`), 5 instant own-link scenarios (`5G SA Turbo`, `Dual-Phone Bonding`, `RF Floorplan Survey`, `TetherDrop Comet Burst`, `Steam Deck Low-Jitter`), and `1200x630` Sample Proof Card PNG export.
+- **Own-Link RF Floorplan & Path-Loss Mapper:** visualizes *only* the user's own TetherX link telemetry (own 5G NR RSRP/SINR/band and own Wi-Fi Direct 5 GHz/2.4 GHz link dBm & excess path-loss attenuation dB, RTT/jitter, and thermal headroom) to guide optimal room/window placement — strictly own-link telemetry only, never scanning third-party networks or surrounding environments.
+- **TetherDrop P2P Local Transfers:** direct LAN / Wi-Fi Direct peer-to-peer file delivery across user-owned TetherX devices with zero cloud relay and zero telemetry.
+- **Gaming Presets:** low-jitter profiles for handhelds (Steam Deck / Switch) and consoles combining Smooth Mode anti-bufferbloat QoS, thermal headroom failover, and Happy Eyeballs v2 dual-stack fast-fail.
+- **Proof Studio:** local on-device `1200x630` PNG proof card generator summarizing own-link throughput, RTT, jitter, RSRP/SINR, excess path-loss, and thermal headroom.
+
+### Changed
+- Bumped application version to `1.7.0` (`versionCode` `10` on Android, `CURRENT_PROJECT_VERSION` `10` on iOS, updated AltStore source, installers, packaging scripts, and docs).
+- Updated privacy policy, terms, OpenWrt, iOS, and upgrade documentation for v1.7.0 features and strict own-link RF telemetry disclosures.
+
 ## 1.6.0 (2026-12-28)
 
 ### Added
