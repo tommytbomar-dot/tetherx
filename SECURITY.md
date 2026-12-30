@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `1.5.x` | Yes |
-| `< 1.5.0` | No (please upgrade to the latest release) |
+| `1.6.x` | Yes |
+| `< 1.6.0` | No (please upgrade to the latest release) |
 
 ## Reporting a Vulnerability
 
@@ -29,7 +29,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\TetherX-Setup-1.5.1-x64.exe -Algorithm SHA256
+Get-FileHash .\TetherX-Setup-1.6.0-x64.exe -Algorithm SHA256
 ```
 
 The 1-line Linux/macOS installer (`https://tommytbomar-dot.github.io/tetherx/install.sh`) verifies `SHA256SUMS.txt` automatically and aborts on any mismatch.

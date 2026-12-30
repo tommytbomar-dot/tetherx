@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>OpenWrt &amp; GL.iNet Router Setup — TetherX v1.6.0</title>
+<meta name="description" content="Install TetherX on GL.iNet (Beryl AX, Slate AX, Flint 2) or OpenWrt travel routers — connect straight to Phone-Only WireGuard (/wg.conf) with zero USB cable, via USB tetherx0 TUN, or via Universal Mixed-Port :8282.">
+<meta name="theme-color" content="#05080f">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/openwrt.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="OpenWrt &amp; GL.iNet Router Setup — TetherX v1.6.0">
+<meta property="og:description" content="Run TetherX on OpenWrt &amp; GL.iNet routers with static ARM64, ARMv7, and MIPSLE builds plus an installable .ipk package.">
+<meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
+<meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/openwrt.html">
+<style>
+  :root{--bg:#05080f;--card:#0c1424;--line:rgba(148,163,184,.18);--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--good:#34d399}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(circle at top,#0f1f3a 0%,#05080f 55%);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;line-height:1.6}
+  .wrap{max-width:860px;margin:0 auto;padding:32px 20px 64px}
+  nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:28px;flex-wrap:wrap;gap:12px}
+  nav a{color:var(--muted);text-decoration:none;margin-left:14px;font-size:14px}
+  nav a:hover{color:#fff}
+  .brand{color:#fff;font-weight:800;font-size:18px;margin-left:0!important}
+  h1{font-size:clamp(28px,5vw,42px);line-height:1.1;margin:0 0 12px}
+  .lead{color:var(--muted);font-size:17px;margin:0 0 28px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;margin:18px 0}
+  .btn{display:inline-block;padding:10px 16px;border-radius:10px;background:var(--accent);color:#05131f;font-weight:700;text-decoration:none;font-size:14px;margin:6px 8px 6px 0}
+  .btn.alt{background:transparent;color:var(--text);border:1px solid var(--line)}
+  pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  pre{background:#020617;border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto;font-size:13px;color:#cbd5e1}
+  code{background:rgba(56,189,248,.12);padding:2px 6px;border-radius:6px;font-size:13px}
+  footer{margin-top:40px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:18px}
+  footer a{color:var(--accent);text-decoration:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="index.html">TetherX</a>
+    <div>
+      <a href="index.html">Downloads</a>
+      <a href="ios.html">iOS</a>
+      <a href="upgrade.html">Pro</a>
+      <a href="https://github.com/tommytbomar-dot/tetherx/releases/latest">Releases</a>
+    </div>
+  </nav>
+
+  <h1>OpenWrt &amp; GL.iNet Travel Routers</h1>
+  <p class="lead">Share your Android phone's connection across an entire RV, home, or hotel room &mdash; connect your router straight to TetherX's built-in <strong>Phone-Only WireGuard server (<code>/wg.conf</code>)</strong> with zero USB cable, <strong>OR</strong> plug in via USB for full L3 <code>tetherx0</code> TUN routing built for <strong>PS5, Xbox, Switch online gaming</strong>, Smart TVs, and multi-phone failover.</p>
+
+  <div class="card">
+    <h2>Direct v1.6.0 Router Downloads</h2>
+    <p>Static zero-dependency Go binaries (no glibc/musl headaches) plus an installable OpenWrt <code>.ipk</code> with a <code>procd</code> boot service.</p>
+    <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx_1.6.0_aarch64_generic.ipk">Download ARM64 .ipk</a>
+    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-openwrt-arm64">ARM64 Binary</a>
+    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-openwrt-armv7">ARMv7 Binary</a>
+    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-openwrt-mipsle">MIPSLE Binary</a>
+  </div>
+
+  <div class="card">
+    <h2>Option A: Zero-Cable Phone WireGuard (<code>/wg.conf</code>)</h2>
+    <p>Any OpenWrt or GL.iNet router with WireGuard support can connect straight to TetherX's built-in <strong>Phone-Only WireGuard server</strong> (<code>192.168.49.1:51820</code>) over the phone's 5 GHz Wi-Fi Direct network (auto 2.4 GHz fallback) &mdash; no USB cable or desktop daemon required.</p>
+    <pre># 1. On OpenWrt, ensure WireGuard tools are installed
+opkg update &amp;&amp; opkg install wireguard-tools
+
+# 2. Join the phone's DIRECT-TX-... Wi-Fi (Repeater / WWAN), then fetch /wg.conf
+#    (served locally with Cache-Control: no-store — never exposed to the internet)
+curl -fsSL http://192.168.49.1:8282/wg.conf -o /tmp/tetherx-wg.conf
+
+# 3. GL.iNet UI: VPN &rarr; WireGuard Client &rarr; Add Manually &rarr; Upload /tmp/tetherx-wg.conf
+#    Or configure via LuCI / /etc/config/network and verify:
+wg show</pre>
+    <p><strong>Mixed-Port Guest Interop (<code>:8282</code>):</strong> Devices or router scripts that prefer proxy mode over WireGuard can point HTTP, HTTPS <code>CONNECT</code>, <em>and</em> SOCKS5 clients at the single Universal Mixed-Port address <code>192.168.49.1:8282</code> (Smart Guest Portal 2.0 is served on the same port).</p>
+  </div>
+
+  <div class="card">
+    <h2>Option B: USB <code>tetherx0</code> TUN on GL.iNet (Beryl AX / Slate AX / Flint 2)</h2>
+    <pre># 1. Install ADB on OpenWrt
+opkg update &amp;&amp; opkg install adb kmod-tun
+
+# 2. Download &amp; install TetherX (.ipk for ARM64 routers)
+wget https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx_1.6.0_aarch64_generic.ipk
+opkg install ./tetherx_1.6.0_aarch64_generic.ipk
+
+# 3. Enable &amp; start the background service
+/etc/init.d/tetherx enable
+/etc/init.d/tetherx start
+
+# 4. Verify readiness (gaming/voice/4K) &amp; run a leak self-test
+tetherx status
+tetherx netcheck
+tetherx audit</pre>
+    <p>Using an older <strong>ARMv7</strong> or <strong>MIPSLE</strong> router (e.g. GL-MT300N-V2 / Mango / Opal)? Grab the matching static binary above, copy it to <code>/usr/bin/tetherx</code>, and run <code>chmod +x /usr/bin/tetherx</code>.</p>
+  </div>
+
+  <footer>
+    TetherX v1.6.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="upgrade.html">Pro ($9.99 One-Time)</a> &bull; <a href="ios.html">iOS Guide</a> &bull; <a href="privacy.html">Privacy</a> &bull; <a href="terms.html">Terms</a>
+  </footer>
+</div>
+</body>
+</html>

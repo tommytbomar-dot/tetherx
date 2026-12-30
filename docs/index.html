@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TetherX v1.5.1 — Consumer Download Center</title>
-<meta name="description" content="Download TetherX v1.5.1 for Windows, macOS, Linux, Android, and iPhone/iPad. Unlimited USB tethering free forever. One-time $9.99 Pro unlocks 13+ wireless, bonding, routing, and privacy superpowers — zero telemetry.">
+<title>TetherX v1.6.0 — Consumer Download Center</title>
+<meta name="description" content="Download TetherX v1.6.0 for Windows, macOS, Linux, Android, and iPhone/iPad. Unlimited USB tethering free forever. One-time $9.99 Pro unlocks 13+ wireless, bonding, routing, and privacy superpowers — zero telemetry.">
 <meta name="theme-color" content="#050811">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -12,12 +12,12 @@
 <link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TetherX">
-<meta property="og:title" content="TetherX v1.5.1 — Private USB &amp; Wireless Tethering">
+<meta property="og:title" content="TetherX v1.6.0 — Private USB &amp; Wireless Tethering">
 <meta property="og:description" content="Unlimited free USB tethering with encrypted DNS. One-time $9.99 Pro unlocks 13+ superpowers across PC &amp; phone — zero subscriptions, zero telemetry.">
 <meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
 <meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="TetherX v1.5.1 — Private USB &amp; Wireless Tethering">
+<meta name="twitter:title" content="TetherX v1.6.0 — Private USB &amp; Wireless Tethering">
 <meta name="twitter:description" content="Zero bloat, zero telemetry. Windows, macOS, Linux, Android &amp; iOS. Free USB forever + $9.99 one-time Pro (PC &amp; phone).">
 <meta name="twitter:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
 <style>
@@ -475,6 +475,7 @@
         <a href="#pricing">Pricing</a>
         <a href="upgrade.html">Upgrade</a>
         <a href="ios.html">iOS Guide</a>
+        <a href="openwrt.html">OpenWrt</a>
         <a href="privacy.html">Privacy</a>
         <a href="terms.html">Terms</a>
         <a class="nav-cta" href="https://github.com/tommytbomar-dot/tetherx/releases/latest">Releases</a>
@@ -484,11 +485,11 @@
 
   <main id="top" class="wrap">
     <section class="hero">
-      <span class="eyebrow"><span class="dot" aria-hidden="true"></span> v1.5.1 &bull; Windows, macOS, Linux, Android &amp; iOS</span>
+      <span class="eyebrow"><span class="dot" aria-hidden="true"></span> v1.6.0 &bull; Windows, macOS, Linux, Android &amp; iOS</span>
       <h1>Private Tethering.<br><span class="grad">Zero Bloat. Zero Telemetry.</span></h1>
       <p class="lead">Unlimited, unthrottled USB tethering with encrypted DoH/DoT DNS &mdash; free forever. Upgrade once for <strong>$9.99</strong> to unlock 13+ wireless, bonding, routing, QoS, privacy, and AI superpowers across both your PC and phone.</p>
       <div class="cta-row">
-        <a class="btn btn-primary" id="hero-primary-btn" href="#platforms">Download TetherX v1.5.1</a>
+        <a class="btn btn-primary" id="hero-primary-btn" href="#platforms">Download TetherX v1.6.0</a>
         <button type="button" class="btn btn-gold" data-open-checkout="pro">TetherX Pro &mdash; $9.99 One-Time</button>
       </div>
       <div class="hero-detect" id="hero-detect-note" aria-live="polite">
@@ -507,7 +508,7 @@
     <section id="platforms">
       <div class="sec-head">
         <span class="eyebrow">Download Center</span>
-        <h2>Get TetherX v1.5.1 for Your Device</h2>
+        <h2>Get TetherX v1.6.0 for Your Device</h2>
         <p>Your operating system is highlighted automatically. Every release artifact ships with a verifiable <code>SHA256SUMS.txt</code> manifest and Ed25519-signed update metadata.</p>
       </div>
 
@@ -542,10 +543,10 @@
           <div class="artifact featured">
             <div>
               <div class="a-title">Windows Installer <span class="badge-det">Recommended</span></div>
-              <div class="a-file">TetherX-Setup-1.5.1-x64.exe</div>
+              <div class="a-file">TetherX-Setup-1.6.0-x64.exe</div>
               <div class="a-desc">Inno Setup wizard with Start Menu shortcut, uninstaller, and low-privilege per-user install.</div>
             </div>
-            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-Setup-1.5.1-x64.exe">Download Installer (.exe)</a>
+            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-Setup-1.6.0-x64.exe">Download Installer (.exe)</a>
           </div>
           <div class="artifact">
             <div>
@@ -553,7 +554,7 @@
               <div class="a-file">tetherx-windows-amd64.exe</div>
               <div class="a-desc">Zero-install single executable. Run <code>tetherx-windows-amd64.exe open</code> to launch the local dashboard.</div>
             </div>
-            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-windows-amd64.exe">Download Portable (.exe)</a>
+            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-windows-amd64.exe">Download Portable (.exe)</a>
           </div>
         </div>
         <div class="cmd-box">
@@ -575,10 +576,10 @@
           <div class="artifact featured">
             <div>
               <div class="a-title">Universal Disk Image <span class="badge-det">Recommended</span></div>
-              <div class="a-file">TetherX-1.5.1-universal.dmg</div>
+              <div class="a-file">TetherX-1.6.0-universal.dmg</div>
               <div class="a-desc">Drag <strong>TetherX.app</strong> into Applications. Works natively on Apple Silicon and Intel.</div>
             </div>
-            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-universal.dmg">Download Universal (.dmg)</a>
+            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-universal.dmg">Download Universal (.dmg)</a>
           </div>
           <div class="artifact">
             <div>
@@ -586,7 +587,7 @@
               <div class="a-file">tetherx-macos-arm64</div>
               <div class="a-desc">Standalone native binary for M1/M2/M3/M4 Macs with Ed25519-verified update checks.</div>
             </div>
-            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-macos-arm64">Download arm64 Binary</a>
+            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-macos-arm64">Download arm64 Binary</a>
           </div>
           <div class="artifact">
             <div>
@@ -594,7 +595,7 @@
               <div class="a-file">tetherx-macos-amd64</div>
               <div class="a-desc">Standalone binary for x86_64 Intel Macs. USB mode uses standard <code>adb</code> via Homebrew.</div>
             </div>
-            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-macos-amd64">Download amd64 Binary</a>
+            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-macos-amd64">Download amd64 Binary</a>
           </div>
         </div>
         <div class="tip-note">
@@ -623,10 +624,10 @@
           <div class="artifact featured">
             <div>
               <div class="a-title">Debian / Ubuntu Package <span class="badge-det">Recommended</span></div>
-              <div class="a-file">tetherx_1.5.1_amd64.deb</div>
+              <div class="a-file">tetherx_1.6.0_amd64.deb</div>
               <div class="a-desc">Installs <code>/usr/local/bin/tetherx</code>, desktop launcher, and SVG icon. Depends on <code>libusb-1.0-0</code>.</div>
             </div>
-            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx_1.5.1_amd64.deb">Download .deb Package</a>
+            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx_1.6.0_amd64.deb">Download .deb Package</a>
           </div>
           <div class="artifact">
             <div>
@@ -634,7 +635,7 @@
               <div class="a-file">tetherx-linux-amd64</div>
               <div class="a-desc">Built with USB AOA support (<code>-tags aoa</code>). Run <code>sudo tetherx setup-linux</code> for systemd &amp; udev rules.</div>
             </div>
-            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-linux-amd64">Download amd64 Binary</a>
+            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-linux-amd64">Download amd64 Binary</a>
           </div>
           <div class="artifact">
             <div>
@@ -642,7 +643,7 @@
               <div class="a-file">tetherx-linux-arm64</div>
               <div class="a-desc">Native ARM64 build for Raspberry Pi, Asahi, and ARM workstations. Run <code>sudo tetherx setup-linux</code> for TUN setup.</div>
             </div>
-            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/tetherx-linux-arm64">Download arm64 Binary</a>
+            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/tetherx-linux-arm64">Download arm64 Binary</a>
           </div>
         </div>
         <div class="cmd-box">
@@ -664,15 +665,15 @@
           <div class="artifact featured">
             <div>
               <div class="a-title">Direct Android APK <span class="badge-det">Available Now</span></div>
-              <div class="a-file">TetherX-1.5.1-android.apk</div>
+              <div class="a-file">TetherX-1.6.0-android.apk</div>
               <div class="a-desc">Full <code>direct</code> build: unlimited free USB ADB/AOA, free Android TV Client Mode receiver, plus 1-key Pro unlock for Wireless, Hotspot, Reverse Tether &amp; more.</div>
             </div>
-            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-android.apk">Download APK</a>
+            <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-android.apk">Download APK</a>
           </div>
           <div class="artifact">
             <div>
               <div class="a-title">Google Play Store <span class="badge-soon">Coming Soon</span></div>
-              <div class="a-file">TetherX-1.5.1-play.aab</div>
+              <div class="a-file">TetherX-1.6.0-play.aab</div>
               <div class="a-desc">The <code>play</code> flavor removes <code>QUERY_ALL_PACKAGES</code> for full Google Play compliance. Play Store launch is funded directly by Pro upgrades.</div>
             </div>
             <a class="btn" href="privacy.html#android-vpn">Read VpnService Disclosure</a>
@@ -701,16 +702,16 @@
           <div class="artifact">
             <div>
               <div class="a-title">AltStore / SideStore IPA <span class="badge-det">100% Free</span></div>
-              <div class="a-file">TetherX-1.5.1-iOS-unsigned.ipa</div>
+              <div class="a-file">TetherX-1.6.0-iOS-unsigned.ipa</div>
               <div class="a-desc">Free Apple ID sideloading runs the UI + <code>.mobileconfig</code> flow; <code>NEPacketTunnelProvider</code> requires a paid Apple Developer account.</div>
             </div>
-            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-iOS-unsigned.ipa">Download v1.5.1 IPA</a>
+            <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-iOS-unsigned.ipa">Download v1.6.0 IPA</a>
           </div>
         </div>
       </div>
 
       <div class="all-rel-bar">
-        <span>Verify downloads with <a href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/SHA256SUMS.txt">SHA256SUMS.txt</a> &bull; Raw installer: <a href="install.sh">install.sh</a></span>
+        <span>Verify downloads with <a href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/SHA256SUMS.txt">SHA256SUMS.txt</a> &bull; Raw installer: <a href="install.sh">install.sh</a></span>
         <a href="https://github.com/tommytbomar-dot/tetherx/releases/latest">View all release assets on GitHub &rarr;</a>
       </div>
     </section>
@@ -738,6 +739,10 @@
             <tr><td>Free USB Mode</td><td class="yes">Unlimited, 0 drops</td><td class="no">Periodic drops</td><td class="no">No HTTPS/SSL</td><td class="no">Limited</td><td class="no">No USB</td><td class="no">Relay</td></tr>
             <tr><td>Full HTTPS / SSL / Gaming (Free)</td><td class="yes">Yes</td><td class="no">Limited free</td><td class="no">Pro only</td><td>Yes</td><td class="no">Proxy only</td><td>Yes</td></tr>
             <tr><td>Pricing Model</td><td class="pro-yes">$9.99 once (PC + phone)</td><td>~$7.95 legacy</td><td>$9.99 dated</td><td class="no">Sub / fee</td><td class="no">Ads / paid</td><td>Free w/ limits</td></tr>
+            <tr><td>Phone-Only WireGuard L3 (<code>/wg.conf</code>)</td><td class="pro-yes">Yes (Pro)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td></tr>
+            <tr><td>5 GHz Wi-Fi Direct + QR Portal</td><td class="pro-yes">Yes (Pro)</td><td class="no">Legacy Wi-Fi Direct</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">Manual proxy</td><td class="no">&mdash;</td></tr>
+            <tr><td>Universal Mixed-Port (HTTP+SOCKS5)</td><td class="yes">Yes (<code>:8282</code> / <code>:8080</code>)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">HTTP only</td><td class="no">&mdash;</td></tr>
+            <tr><td>OpenWrt / GL.iNet <code>.ipk</code></td><td class="yes">Yes (USB + WG)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td></tr>
             <tr><td>TLS 1.3 Wireless + QR Pairing</td><td class="pro-yes">Yes (Pro)</td><td class="no">Legacy Wi-Fi Direct</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td>Wi-Fi Direct</td><td>Paired VPN</td></tr>
             <tr><td>Multi-Phone Bonding &amp; Failover</td><td class="pro-yes">Yes (Pro)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td></tr>
             <tr><td>Reverse Tether (PC &rarr; Phone)</td><td class="pro-yes">Yes (Pro)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td>Partial</td><td class="no">&mdash;</td><td>Yes</td></tr>
@@ -745,19 +750,82 @@
             <tr><td>Standalone Hotspot (No PC)</td><td class="pro-yes">Yes (Pro)</td><td>Yes</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td>Yes</td><td class="no">&mdash;</td></tr>
             <tr><td>Linux TUN + Desktop Auto-Proxy</td><td class="pro-yes">Win / Mac / Linux</td><td class="no">Windows only</td><td>Old drivers</td><td>Partial</td><td class="no">Manual</td><td class="no">No TUN</td></tr>
             <tr><td>Smooth QoS / Data Caps / Shield</td><td class="pro-yes">Yes (Pro)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td></tr>
-            <tr><td>Throttle Test &amp; AI Copilot / MCP</td><td class="pro-yes">Yes (Pro)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td></tr>
+            <tr><td>Netcheck / Audit / AI Copilot / MCP</td><td class="pro-yes">Yes (Pro)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td></tr>
             <tr><td>Zero Telemetry &amp; Offline Key</td><td class="yes">Yes</td><td class="no">Legacy</td><td class="no">Legacy</td><td class="no">Account</td><td class="no">Ads</td><td class="no">Relay</td></tr>
             <tr><td>iOS Companion &amp; TV Receiver</td><td class="yes">FREE (no 2x fee)</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">&mdash;</td><td class="no">Limited</td><td class="no">Limited</td></tr>
           </tbody>
         </table>
       </div>
+
+      <div class="panel-card" style="max-width:1080px;margin:22px auto 0">
+        <div class="panel-top" style="padding-bottom:14px">
+          <div>
+            <h3 style="font-size:19px">22-Architecture Industry Synthesis</h3>
+            <p>TetherX v1.6.0 combines proven design lessons from <strong>22 tethering, proxy, VPN, and mesh architecture classes</strong> into one zero-telemetry native binary &mdash; described neutrally by protocol pattern.</p>
+          </div>
+          <span class="eyebrow">22 Patterns Unified</span>
+        </div>
+        <div class="dl-actions" style="margin-top:16px">
+          <div class="artifact">
+            <div>
+              <div class="a-title">USB &amp; Wireless Access (6)</div>
+              <div class="a-desc">ADB stream forwarders, driverless AOA bridges, hostless 5 GHz Wi-Fi Direct proxies, Safari <code>.mobileconfig</code>/PAC onboarding, userspace WireGuard L3 servers, and OpenWrt/kernel TUN gateways.</div>
+            </div>
+          </div>
+          <div class="artifact">
+            <div>
+              <div class="a-title">Transport &amp; Resilience (6)</div>
+              <div class="a-desc">Relay-free TLS 1.3 paired VPNs, universal mixed-port HTTP/HTTPS/SOCKS5 listeners, Happy Eyeballs v2 dual-stack fast-fail dialers (250ms race), multi-uplink bonding, health-probed failover, and reverse tethering.</div>
+            </div>
+          </div>
+          <div class="artifact">
+            <div>
+              <div class="a-title">Routing &amp; Control (5)</div>
+              <div class="a-desc">Zero-config virtual LAN mesh (<code>10.214.0.0/24</code>), per-app split tunneling, crash-safe OS auto-proxy managers, anti-bufferbloat QoS shapers, and metered data-budget watchdogs.</div>
+            </div>
+          </div>
+          <div class="artifact">
+            <div>
+              <div class="a-title">Privacy, Audit &amp; Trust (5)</div>
+              <div class="a-desc">Encrypted DoH/DoT stub resolvers with serve-stale caching, port-53 captive DNS traps, <code>tetherx netcheck</code> readiness profilers, <code>tetherx audit</code> leak scorecards, and offline Ed25519 key/update verification.</div>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section id="features">
       <div class="sec-head">
-        <span class="eyebrow">v1.5.1 Architecture</span>
-        <h2>Built for Speed, Privacy, and AI Workflows</h2>
-        <p>Replace heavy Electron wrappers and subscription VPN relays with a compact native Go + Kotlin + Swift bridge.</p>
+        <span class="eyebrow">v1.6.0 Architecture</span>
+        <h2>5 Must-Have Upgrades &amp; Core Engine</h2>
+        <p>USB-to-Computer stays free forever. All 5 v1.6.0 upgrades ship inside TetherX Pro ($9.99 one-time, or test free for 24 hours with <code>tetherx trial</code>).</p>
+      </div>
+      <div class="grid" style="margin-bottom:16px">
+        <div class="card">
+          <div class="card-icon">W1</div>
+          <h3>Phone-Only WireGuard + 5 GHz Wi-Fi Direct [Pro]</h3>
+          <p>Built-in WireGuard server at <code>192.168.49.1:51820</code> (<code>/wg.conf</code> + QR) gives guests and routers full L3/UDP/iCloud/FaceTime/gaming tunneling with no PC, over 5 GHz Wi-Fi Direct (auto 2.4 GHz fallback).</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">W2</div>
+          <h3>Universal Mixed-Port Proxy</h3>
+          <p>One listener speaks HTTP, HTTPS <code>CONNECT</code>, and SOCKS5 automatically &mdash; <code>:8282</code> on Android (also serving Smart Guest Portal 2.0) and <code>:8080</code> on desktop.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">W3</div>
+          <h3>Happy Eyeballs v2 Fast-Fail Dialer [Pro]</h3>
+          <p>Dual-stack 250ms IPv6/IPv4 race cuts stalls on flaky carrier or hotel IPv6 paths without sacrificing IPv6 speed when healthy.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">W4</div>
+          <h3><code>tetherx netcheck</code> Scorecard [Pro]</h3>
+          <p>One-shot gaming, voice, 4K streaming, and captive-portal readiness scorecard available across CLI, <code>GET /api/netcheck</code>, MCP, and Web UI.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">W5</div>
+          <h3>Smart Guest Portal 2.0 [Pro]</h3>
+          <p>Offline inline-SVG QR deck on <code>:8282</code>: Step 1 Wi-Fi QR + band badge, Step 2A WireGuard QR + <code>/wg.conf</code> (<code>no-store</code>), Step 2B zero-app <code>.mobileconfig</code>, plus a live flow summary.</p>
+        </div>
       </div>
       <div class="grid">
         <div class="card">
@@ -778,7 +846,7 @@
         <div class="card">
           <div class="card-icon">04</div>
           <h3>AI-Agent MCP Server [Pro]</h3>
-          <p>Run <code>tetherx mcp</code> or <code>tetherx ask</code> to expose safe local status, diagnostics, and tethering tools over the Model Context Protocol to your favorite coding assistant.</p>
+          <p>Run <code>tetherx mcp</code> or <code>tetherx ask</code> to expose safe local status, <code>netcheck</code>/<code>audit</code> diagnostics, and tethering tools over the Model Context Protocol.</p>
         </div>
         <div class="card">
           <div class="card-icon">05</div>
@@ -787,8 +855,8 @@
         </div>
         <div class="card">
           <div class="card-icon">06</div>
-          <h3>Reverse Tether &amp; Hotspot [Pro]</h3>
-          <p>Reverse-tether PC Ethernet/VPN to Android with split tunneling, reach peers over <code>10.214.0.0/24</code>, or share Wi-Fi Direct at <code>192.168.49.1:8282</code>.</p>
+          <h3>Phone-Only WireGuard &amp; Guest Portal 2.0 [Pro]</h3>
+          <p>Share 5 GHz Wi-Fi Direct at <code>192.168.49.1:8282</code> (mixed-port HTTP/HTTPS/SOCKS5 + offline QR deck), serve <code>/wg.conf</code> for PC-free full-device WireGuard tunneling, reverse-tether PC Ethernet/VPN to Android, or join peers over <code>10.214.0.0/24</code>.</p>
         </div>
       </div>
     </section>
@@ -864,12 +932,12 @@
             <h3>TetherX Pro</h3>
             <div class="price">$9.99 <small>one-time</small></div>
             <ul class="feat-list">
-              <li>Everything in TetherX Free</li>
-              <li>No-USB TLS 1.3 Wireless + QR / 6-digit pairing</li>
-              <li>Multi-phone bonding &amp; automatic failover</li>
-              <li>Standalone Wi-Fi Direct Hotspot &amp; Reverse Tether</li>
-              <li>Virtual LAN, Split Tunneling, Auto-Proxy &amp; TUN</li>
-              <li>Smooth QoS, Data Caps, Privacy Shield, Throttle Test, AI Copilot &amp; MCP</li>
+              <li>Everything in TetherX Free (plus 24h free <code>tetherx trial</code>)</li>
+              <li>Phone-Only WireGuard Server (<code>/wg.conf</code> + QR) &amp; 5 GHz Wi-Fi Direct</li>
+              <li>Smart Guest Portal 2.0 &amp; Universal Mixed-Port <code>:8282</code></li>
+              <li>Happy Eyeballs v2 (250ms race) &amp; <code>tetherx netcheck</code></li>
+              <li>No-USB TLS 1.3 Wireless, Bonding, Failover &amp; Reverse Tether</li>
+              <li>Virtual LAN, Auto-Proxy, TUN, QoS, Data Caps, Shield, Audit &amp; MCP</li>
             </ul>
           </div>
           <div class="tier-actions">
@@ -911,10 +979,15 @@
             <tr><td>Unlimited USB-to-PC Forward Tether (ADB &amp; AOA)</td><td class="yes">Included</td><td class="pro-yes">Included</td></tr>
             <tr><td>Full HTTPS / SSL / SSH / Gaming Traffic (zero drops)</td><td class="yes">Included</td><td class="pro-yes">Included</td></tr>
             <tr><td>Encrypted Phone-Routed DNS (DoH / DoT)</td><td class="yes">Included</td><td class="pro-yes">Included</td></tr>
-            <tr><td>Local SOCKS5 (1080) &amp; HTTP (8080) Proxy + Web UI</td><td class="yes">Included</td><td class="pro-yes">Included</td></tr>
+            <tr><td>Universal Mixed-Port Desktop Proxy (<code>:8080</code>), SOCKS5 (<code>:1080</code>) &amp; Web UI</td><td class="yes">Included</td><td class="pro-yes">Included</td></tr>
             <tr><td>iOS Companion &amp; 1-Tap <code>.mobileconfig</code> Profile</td><td class="yes">Free</td><td class="pro-yes">Free</td></tr>
             <tr><td>Android TV Receiver (Client Mode)</td><td class="yes">Free</td><td class="pro-yes">Free</td></tr>
             <tr><td>SHA-256 Checksums &amp; Ed25519-Signed Updates</td><td class="yes">Included</td><td class="pro-yes">Included</td></tr>
+            <tr><td>Phone-Only WireGuard Server (<code>192.168.49.1:51820</code>, <code>/wg.conf</code> + QR)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
+            <tr><td>5 GHz Fast Wi-Fi Direct (auto 2.4 GHz fallback) &amp; Smart Guest Portal 2.0</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
+            <tr><td>Universal Mixed-Port Phone Proxy (<code>:8282</code> HTTP + HTTPS + SOCKS5)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
+            <tr><td>Happy Eyeballs v2 Dual-Stack Fast-Fail Dialer (250ms race)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
+            <tr><td><code>tetherx netcheck</code> (Gaming / Voice / 4K / Captive-Portal Scorecard)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>No-USB Wireless Mode (TLS 1.3 + QR / 6-digit pairing)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>Multi-Device Smart Bonding &amp; Automatic Failover</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>Standalone Wi-Fi Direct Hotspot (<code>DIRECT-TX-...</code>)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
@@ -924,7 +997,7 @@
             <tr><td>Linux L3 <code>tetherx0</code> TUN &amp; Laptop Wi-Fi Gateway</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>Smooth Mode QoS (Anti-Bufferbloat)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>Data Budget Caps, Per-Client Tracking &amp; Alerts</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
-            <tr><td>Privacy Shield &amp; Survival Mode DNS Filtering</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
+            <tr><td>Privacy Shield, Survival Mode DNS &amp; <code>tetherx audit</code> Scorecard</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>Carrier Throttle Test &amp; Latency Profiler</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
             <tr><td>AI Copilot &amp; Local MCP Server (<code>tetherx ask</code>, <code>mcp</code>)</td><td class="no">&mdash;</td><td class="pro-yes">Unlocked</td></tr>
           </tbody>
@@ -971,10 +1044,11 @@
 
   <footer>
     <div class="foot-inner">
-      <div>TetherX v1.5.1 &bull; Commercial Freeware + Pro EULA &bull; Zero Telemetry</div>
+      <div>TetherX v1.6.0 &bull; Commercial Freeware + Pro EULA &bull; Zero Telemetry</div>
       <div class="foot-links">
         <a href="upgrade.html">Upgrade</a>
         <a href="ios.html">iOS Guide</a>
+        <a href="openwrt.html">OpenWrt</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="terms.html">Terms</a>
         <a href="install.sh">install.sh</a>
@@ -1036,12 +1110,12 @@
 (function () {
   "use strict";
 
-  var RELEASE_BASE = "https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/";
+  var RELEASE_BASE = "https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/";
   var PLATFORM_META = {
-    windows: { label: "Windows", btn: "Download for Windows (.exe)", href: RELEASE_BASE + "TetherX-Setup-1.5.1-x64.exe" },
-    macos:   { label: "macOS",   btn: "Download for macOS (.dmg)",   href: RELEASE_BASE + "TetherX-1.5.1-universal.dmg" },
-    linux:   { label: "Linux",   btn: "Download for Linux (.deb)",   href: RELEASE_BASE + "tetherx_1.5.1_amd64.deb" },
-    android: { label: "Android", btn: "Download Android APK",        href: RELEASE_BASE + "TetherX-1.5.1-android.apk" },
+    windows: { label: "Windows", btn: "Download for Windows (.exe)", href: RELEASE_BASE + "TetherX-Setup-1.6.0-x64.exe" },
+    macos:   { label: "macOS",   btn: "Download for macOS (.dmg)",   href: RELEASE_BASE + "TetherX-1.6.0-universal.dmg" },
+    linux:   { label: "Linux",   btn: "Download for Linux (.deb)",   href: RELEASE_BASE + "tetherx_1.6.0_amd64.deb" },
+    android: { label: "Android", btn: "Download Android APK",        href: RELEASE_BASE + "TetherX-1.6.0-android.apk" },
     ios:     { label: "iPhone & iPad", btn: "Open iOS Setup Guide",  href: "ios.html" }
   };
 

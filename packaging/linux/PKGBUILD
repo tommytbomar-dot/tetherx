@@ -1,0 +1,24 @@
+# Maintainer: TetherX <noreply@users.noreply.github.com>
+pkgname=tetherx-bin
+pkgver=1.6.0
+pkgrel=1
+pkgdesc="Private USB & Wireless Android/iOS-to-PC internet bridge with encrypted DNS"
+arch=('x86_64' 'aarch64')
+url="https://tommytbomar-dot.github.io/tetherx/"
+license=('custom:Proprietary')
+depends=('android-tools')
+optdepends=('libusb: direct USB AOA transport without USB debugging')
+provides=('tetherx')
+conflicts=('tetherx')
+source_x86_64=("tetherx-${pkgver}-linux-amd64::https://github.com/tommytbomar-dot/tetherx/releases/download/v${pkgver}/tetherx-linux-amd64")
+source_aarch64=("tetherx-${pkgver}-linux-arm64::https://github.com/tommytbomar-dot/tetherx/releases/download/v${pkgver}/tetherx-linux-arm64")
+sha256sums_x86_64=('fb23d325516e5b806e1bc1e6e62ecddfc658fba1b1e0ae6a94523ddb5d346408')
+sha256sums_aarch64=('13b45dfd698f6698920804f3dadc4cf8abb6f3a52a83d5baac87348b4a69c723')
+
+package() {
+  if [[ "$CARCH" == "aarch64" ]]; then
+    install -Dm755 "${srcdir}/tetherx-${pkgver}-linux-arm64" "${pkgdir}/usr/bin/tetherx"
+  else
+    install -Dm755 "${srcdir}/tetherx-${pkgver}-linux-amd64" "${pkgdir}/usr/bin/tetherx"
+  fi
+}

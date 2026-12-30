@@ -3,26 +3,26 @@
 class Tetherx < Formula
   desc "Private USB & Wireless Android-to-PC internet bridge with encrypted DNS"
   homepage "https://tommytbomar-dot.github.io/tetherx/"
-  version "1.5.1"
+  version "1.6.0"
   license "Proprietary"
 
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/tommytbomar-dot/tetherx/releases/download/v#{version}/tetherx-macos-arm64"
-      sha256 "b1c329eab88dc5b0e944776efb9f3affe70a0d636eee9c883878f095bce7c5d3"
+      sha256 "d13dad6c75c73dad47c24376d7474d265e908c68b3ebbed56d53b18feb468721"
     else
       url "https://github.com/tommytbomar-dot/tetherx/releases/download/v#{version}/tetherx-macos-amd64"
-      sha256 "1b52c7f99526b60e0e749a936d8e96a2db370559cc783a9af906f0e2860ae96a"
+      sha256 "370c39b9c34c5148640aef0dfe7daf020e0433f561ed6f1b0fc04fa7b69f4e7e"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
       url "https://github.com/tommytbomar-dot/tetherx/releases/download/v#{version}/tetherx-linux-arm64"
-      sha256 "f16673a7b4b6190eb449a69e483bbb3fc528bc4824219d119d5029ec72dbb96d"
+      sha256 "13b45dfd698f6698920804f3dadc4cf8abb6f3a52a83d5baac87348b4a69c723"
     else
       url "https://github.com/tommytbomar-dot/tetherx/releases/download/v#{version}/tetherx-linux-amd64"
-      sha256 "ddd6cbcc2e0f48a6d85afef357f2850a661de1ab5068f79fb4a245bc38c183fb"
+      sha256 "fb23d325516e5b806e1bc1e6e62ecddfc658fba1b1e0ae6a94523ddb5d346408"
     end
   end
 

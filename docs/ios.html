@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>iPhone &amp; iPad Setup Guide — TetherX</title>
-<meta name="description" content="Set up TetherX on iPhone and iPad using the instant 1-tap .mobileconfig profile ($0, no computer required), AltStore/SideStore unsigned IPA, or upcoming App Store release.">
+<meta name="description" content="Set up TetherX on iPhone and iPad with zero laptop: scan the Phone-Only WireGuard QR (/wg.conf) for full-device UDP/iCloud/FaceTime tunneling, use the 1-tap .mobileconfig profile, or sideload the AltStore/SideStore IPA.">
 <meta name="theme-color" content="#050811">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -12,13 +12,13 @@
 <link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/ios.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TetherX">
-<meta property="og:title" content="iPhone &amp; iPad Setup Guide — TetherX v1.5.1">
-<meta property="og:description" content="Set up TetherX on iPhone and iPad with the free instant 1-tap .mobileconfig profile ($0, no computer required) or the v1.5.1 unsigned IPA.">
+<meta property="og:title" content="iPhone &amp; iPad Setup Guide — TetherX v1.6.0">
+<meta property="og:description" content="Set up TetherX on iPhone and iPad with the free instant 1-tap .mobileconfig profile ($0, no computer required) or the v1.6.0 unsigned IPA.">
 <meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
 <meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/ios.html">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="iPhone &amp; iPad Setup Guide — TetherX v1.5.1">
-<meta name="twitter:description" content="Free iOS Companion: instant 1-tap .mobileconfig setup profile and v1.5.1 AltStore/SideStore unsigned IPA guide.">
+<meta name="twitter:title" content="iPhone &amp; iPad Setup Guide — TetherX v1.6.0">
+<meta name="twitter:description" content="Free iOS Companion: instant 1-tap .mobileconfig setup profile and v1.6.0 AltStore/SideStore unsigned IPA guide.">
 <meta name="twitter:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
 <style>
   :root {
@@ -165,15 +165,41 @@
   <main>
     <span class="eyebrow">iOS 16+ Companion &bull; dev.tetherx.ios</span>
     <h1>Use TetherX on iPhone &amp; iPad</h1>
-    <p class="lead">The TetherX iOS Companion is <strong>100% free</strong> with zero double-charging. Connect any iPhone or iPad to your TetherX host today — with zero App Store fees and zero computer required — using our locally generated <code>.mobileconfig</code> setup profile, or sideload the native SwiftUI companion IPA.</p>
+    <p class="lead">The TetherX iOS Companion is <strong>100% free</strong> with zero double-charging. Connect any iPhone or iPad to your TetherX Android host today &mdash; with zero laptop and zero App Store fee &mdash; by scanning the built-in <strong>WireGuard QR</strong> (full-device UDP/iCloud/FaceTime) or installing the 1-tap <code>.mobileconfig</code> setup profile.</p>
+
+    <!-- Option 0: Phone-Only WireGuard QR -->
+    <section class="option-card primary" id="wireguard">
+      <div class="option-head">
+        <h2>Option 0: Scan Phone's WireGuard QR (<code>/wg.conf</code>)</h2>
+        <span class="badge-ok">Fastest &bull; Full-Device &bull; Zero Laptop</span>
+      </div>
+      <p>For <strong>full-device L3 tunneling</strong> &mdash; including <strong>UDP, iCloud, FaceTime, push notifications, and online gaming</strong> on iOS 16+ without any computer or paid Apple Developer account &mdash; connect straight to TetherX's built-in Phone-Only WireGuard server (<code>192.168.49.1:51820</code>) using the free official <strong>WireGuard</strong> app.</p>
+
+      <div class="url-box">
+        <code id="wg-url">http://192.168.49.1:8282/wg.conf</code>
+        <button type="button" class="btn btn-primary" id="copy-wg-btn">Copy /wg.conf URL</button>
+      </div>
+
+      <ol class="steps">
+        <li>Install the free official <strong>WireGuard</strong> app from the App Store once (before going offline).</li>
+        <li>On your TetherX Android host, turn on <strong>Wi-Fi Direct Hotspot</strong> (automatic 5 GHz preferred, 2.4 GHz fallback) and enable <strong>Phone-Only WireGuard Server</strong>.</li>
+        <li>Join the <code>DIRECT-TX-...</code> Wi-Fi network on your iPhone or iPad (or scan the Step 1 Wi-Fi QR in the Smart Guest Portal 2.0 at <code>http://192.168.49.1:8282/</code>).</li>
+        <li>Open <strong>WireGuard &rarr; + &rarr; Create from QR code</strong> and scan the <strong>Step 2A WireGuard QR</strong> on your host's portal (or tap <strong>Download /wg.conf</strong> in Safari and import the file into WireGuard).</li>
+        <li>Name the tunnel (e.g. <code>TetherX</code>) and toggle it <strong>On</strong>. All TCP, UDP, iCloud, FaceTime, and game traffic routes directly over your host phone with encrypted DNS.</li>
+      </ol>
+
+      <div class="callout">
+        <strong>Privacy &amp; security note:</strong> <code>/wg.conf</code> contains the local WireGuard keypair and is served with <code>Cache-Control: no-store</code> strictly inside your local <code>192.168.49.1:8282</code> Wi-Fi Direct subnet &mdash; never over the public internet. For zero-app web browsing without installing WireGuard, use Option 1 (<code>.mobileconfig</code>) below.
+      </div>
+    </section>
 
     <!-- Option 1: 1-tap mobileconfig -->
-    <section class="option-card primary" id="mobileconfig">
+    <section class="option-card" id="mobileconfig">
       <div class="option-head">
         <h2>Option 1: 1-Tap Setup Profile (<code>.mobileconfig</code>)</h2>
-        <span class="badge-ok">$0 Today &bull; Recommended</span>
+        <span class="badge-ok">$0 Today &bull; Zero Apps</span>
       </div>
-      <p>Your TetherX Android host dynamically generates a local Apple Configuration Profile containing the active Wi-Fi Direct network credentials and an Apple-compatible PAC auto-proxy URL (<code>/proxy-apple.pac</code>). Nothing is sent to the internet and no computer or Apple ID signing is required.</p>
+      <p>Your TetherX Android host dynamically generates a local Apple Configuration Profile containing the active Wi-Fi Direct network credentials and an Apple-compatible PAC auto-proxy URL (<code>/proxy-apple.pac</code>) targeting the Universal Mixed-Port proxy on <code>:8282</code> (HTTP, HTTPS <code>CONNECT</code>, and SOCKS5 on one port). Nothing is sent to the internet and no computer or Apple ID signing is required.</p>
 
       <div class="url-box">
         <code id="mc-url">http://192.168.49.1:8282/tetherx.mobileconfig</code>
@@ -199,11 +225,11 @@
         <h2>Option 2: Native iOS App via AltStore / SideStore</h2>
         <span class="badge-ok">Unsigned IPA Ready</span>
       </div>
-      <p>The native SwiftUI + <code>NEPacketTunnelProvider</code> client (<code>dev.tetherx.ios</code> &amp; <code>dev.tetherx.ios.tunnel</code>) is published with every release as <code>TetherX-1.5.1-iOS-unsigned.ipa</code>.</p>
+      <p>The native SwiftUI + <code>NEPacketTunnelProvider</code> client (<code>dev.tetherx.ios</code> &amp; <code>dev.tetherx.ios.tunnel</code>) is published with every release as <code>TetherX-1.6.0-iOS-unsigned.ipa</code>.</p>
 
       <ol class="steps">
-        <li>Download <a href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-iOS-unsigned.ipa"><code>TetherX-1.5.1-iOS-unsigned.ipa</code></a> directly from the <code>v1.5.1</code> GitHub Release.</li>
-        <li>Import <code>TetherX-1.5.1-iOS-unsigned.ipa</code> into <strong>AltStore</strong> or <strong>SideStore</strong> on your iPhone/iPad to sign it with your free Apple ID (refreshes every 7 days over Wi-Fi).</li>
+        <li>Download <a href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-iOS-unsigned.ipa"><code>TetherX-1.6.0-iOS-unsigned.ipa</code></a> directly from the <code>v1.6.0</code> GitHub Release.</li>
+        <li>Import <code>TetherX-1.6.0-iOS-unsigned.ipa</code> into <strong>AltStore</strong> or <strong>SideStore</strong> on your iPhone/iPad to sign it with your free Apple ID (refreshes every 7 days over Wi-Fi).</li>
         <li>Launch <strong>TetherX</strong>, verify Host IP (<code>192.168.49.1</code>) and Port (<code>8282</code>), and open the built-in <code>.mobileconfig</code> setup profile helper (or start the tunnel if signed with a paid developer account).</li>
       </ol>
 
@@ -212,7 +238,9 @@
       </div>
 
       <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px">
-        <a class="btn btn-primary" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.5.1/TetherX-1.5.1-iOS-unsigned.ipa">Download TetherX-1.5.1-iOS-unsigned.ipa</a>
+        <a class="btn btn-primary" href="altstore://source?url=https://tommytbomar-dot.github.io/tetherx/altstore-source.json">Add to AltStore (1-Tap)</a>
+        <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-iOS-unsigned.ipa">Download TetherX-1.6.0-iOS-unsigned.ipa</a>
+        <a class="btn" href="altstore-source.json">Source JSON</a>
         <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/latest">All Release Assets</a>
       </div>
     </section>
@@ -230,6 +258,10 @@
     <h2 style="margin:30px 0 10px;font-size:21px">Troubleshooting</h2>
     <div class="faq">
       <details>
+        <summary><code>/wg.conf</code> says WireGuard profile isn't ready yet.</summary>
+        <p>Enable <strong>Phone-Only WireGuard Server</strong> on your TetherX Android host (included in Pro and the 24-hour free <code>tetherx trial</code>), then refresh <code>http://192.168.49.1:8282/</code> to reveal the Step 2A WireGuard QR and <code>/wg.conf</code> download.</p>
+      </details>
+      <details>
         <summary>How do I remove the .mobileconfig profile later?</summary>
         <p>Open <strong>Settings &rarr; General &rarr; VPN &amp; Device Management</strong>, tap the TetherX profile, and tap <strong>Remove Profile</strong>.</p>
       </details>
@@ -245,25 +277,29 @@
   </main>
 
   <footer>
-    TetherX v1.5.1 &bull; <a href="index.html">Download Center</a> &bull; <a href="upgrade.html">Upgrade</a> &bull; <a href="privacy.html">Privacy Policy</a> &bull; <a href="terms.html">Terms</a> &bull; <a href="https://github.com/tommytbomar-dot/tetherx">Releases &amp; Issues</a>
+    TetherX v1.6.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="openwrt.html">OpenWrt</a> &bull; <a href="upgrade.html">Upgrade</a> &bull; <a href="privacy.html">Privacy Policy</a> &bull; <a href="terms.html">Terms</a> &bull; <a href="https://github.com/tommytbomar-dot/tetherx">Releases &amp; Issues</a>
   </footer>
 
 <script>
 (function () {
   "use strict";
-  var btn = document.getElementById("copy-mc-btn");
-  var urlEl = document.getElementById("mc-url");
-  if (!btn || !urlEl) return;
-  btn.addEventListener("click", function () {
-    var text = urlEl.textContent || "";
-    var orig = btn.textContent;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        btn.textContent = "Copied!";
-        setTimeout(function () { btn.textContent = orig; }, 1400);
-      }).catch(function () {});
-    }
-  });
+  function bindCopy(btnId, codeId) {
+    var btn = document.getElementById(btnId);
+    var urlEl = document.getElementById(codeId);
+    if (!btn || !urlEl) return;
+    btn.addEventListener("click", function () {
+      var text = urlEl.textContent || "";
+      var orig = btn.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          btn.textContent = "Copied!";
+          setTimeout(function () { btn.textContent = orig; }, 1400);
+        }).catch(function () {});
+      }
+    });
+  }
+  bindCopy("copy-wg-btn", "wg-url");
+  bindCopy("copy-mc-btn", "mc-url");
 })();
 </script>
 </body>

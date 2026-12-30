@@ -1,0 +1,51 @@
+{
+  "name": "TetherX Official Source",
+  "identifier": "dev.tetherx.altstore",
+  "subtitle": "Free iOS companion for TetherX Wi-Fi Direct & local proxy bridges",
+  "description": "Official AltStore / SideStore source for the free TetherX iOS companion app (dev.tetherx.ios). Zero ads, zero telemetry, zero double-charging.",
+  "iconURL": "https://tommytbomar-dot.github.io/tetherx/apple-touch-icon.png",
+  "headerURL": "https://tommytbomar-dot.github.io/tetherx/og-card.png",
+  "website": "https://tommytbomar-dot.github.io/tetherx/",
+  "tintColor": "#38bdf8",
+  "apps": [
+    {
+      "name": "TetherX",
+      "bundleIdentifier": "dev.tetherx.ios",
+      "developerName": "TetherX",
+      "subtitle": "Connect your iPhone or iPad to any TetherX host.",
+      "localizedDescription": "The TetherX iOS Companion is 100% free with zero double-charging. Connect to a TetherX host over Wi-Fi Direct or local LAN using the built-in .mobileconfig profile helper or local proxy tunnel. Zero telemetry, zero accounts, zero remote VPN servers.",
+      "iconURL": "https://tommytbomar-dot.github.io/tetherx/apple-touch-icon.png",
+      "tintColor": "#38bdf8",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.6.0",
+          "buildVersion": "9",
+          "date": "2026-12-30",
+          "localizedDescription": "TetherX v1.6.0 — Phone-Only WireGuard QR support, 5 GHz Wi-Fi Direct, Universal Mixed-Port proxy, Happy Eyeballs v2, tetherx netcheck, Smart Guest Portal 2.0, 24h free Pro trial, bundled ADB, OpenWrt builds, and Ed25519-signed updates.",
+          "downloadURL": "https://github.com/tommytbomar-dot/tetherx/releases/download/v1.6.0/TetherX-1.6.0-iOS-unsigned.ipa",
+          "size": 722999,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.developer.networking.networkextension"
+        ],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "TetherX discovers and connects to your local TetherX host device over Wi-Fi or Wi-Fi Direct."
+        }
+      }
+    }
+  ],
+  "news": [
+    {
+      "title": "TetherX v1.6.0 Released",
+      "identifier": "tetherx-1.6.0",
+      "caption": "Now with a 1-tap AltStore source, 24-hour free Pro trial, bundled ADB, OpenWrt builds, and Ed25519-signed updates.",
+      "date": "2026-12-30",
+      "tintColor": "#38bdf8",
+      "url": "https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.6.0"
+    }
+  ]
+}
