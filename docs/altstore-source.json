@@ -19,12 +19,12 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.7.0",
-          "buildVersion": "10",
-          "date": "2026-12-30",
-          "localizedDescription": "TetherX v1.7.0 — Spatial 3D Command Deck Simulator, Own-Link RF Floorplan & Path-Loss Mapper, TetherDrop P2P local transfers, Gaming Presets, Proof Studio PNG cards, plus Phone-Only WireGuard QR, 5 GHz Wi-Fi Direct, Universal Mixed-Port proxy, Happy Eyeballs v2, tetherx netcheck, Smart Guest Portal 2.0, 24h free Pro trial, bundled ADB, OpenWrt builds, and Ed25519-signed updates.",
-          "downloadURL": "https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/TetherX-1.7.0-iOS-unsigned.ipa",
-          "size": 722998,
+          "version": "1.8.0",
+          "buildVersion": "11",
+          "date": "2026-12-31",
+          "localizedDescription": "TetherX v1.8.0 — Pure-Go Terminal UI (tetherx tui), Live Traffic & DNS Tap, Multi-Path Region Radar, Terminal QR, PIE+Full-RELRO hardening, Spatial 3D Command Deck Simulator, Own-Link RF Floorplan & Path-Loss Mapper, TetherDrop P2P local transfers, Gaming Presets, Proof Studio PNG cards, plus Phone-Only WireGuard QR, 5 GHz Wi-Fi Direct, Universal Mixed-Port proxy, Happy Eyeballs v2, tetherx netcheck, Smart Guest Portal 2.0, 24h free Pro trial, bundled ADB, OpenWrt builds, and Ed25519-signed updates.",
+          "downloadURL": "https://github.com/tommytbomar-dot/tetherx/releases/download/v1.8.0/TetherX-1.8.0-iOS-unsigned.ipa",
+          "size": 723001,
           "minOSVersion": "16.0"
         }
       ],
@@ -40,12 +40,12 @@
   ],
   "news": [
     {
-      "title": "TetherX v1.7.0 Released",
-      "identifier": "tetherx-1.7.0",
-      "caption": "Now with Own-Link RF Floorplan & Path-Loss Mapper, TetherDrop P2P, Gaming Presets, Proof Studio, and an interactive WebGL2 Spatial 3D Command Deck simulator.",
-      "date": "2026-12-30",
+      "title": "TetherX v1.8.0 Released",
+      "identifier": "tetherx-1.8.0",
+      "caption": "Now with Terminal UI (tetherx tui), Live Flow/DNS Tap, Multi-Path Region Radar, Terminal QR, PIE+Full-RELRO hardening, Own-Link RF Floorplan, TetherDrop P2P, Gaming Presets, Proof Studio, and an interactive WebGL2 Spatial 3D Command Deck simulator.",
+      "date": "2026-12-31",
       "tintColor": "#38bdf8",
-      "url": "https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.7.0"
+      "url": "https://github.com/tommytbomar-dot/tetherx/releases/tag/v1.8.0"
     }
   ]
 }

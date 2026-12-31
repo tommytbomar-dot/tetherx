@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>OpenWrt &amp; GL.iNet Router Setup — TetherX v1.7.0</title>
+<title>OpenWrt &amp; GL.iNet Router Setup — TetherX v1.8.0</title>
 <meta name="description" content="Install TetherX on GL.iNet (Beryl AX, Slate AX, Flint 2) or OpenWrt travel routers — connect straight to Phone-Only WireGuard (/wg.conf) with zero USB cable, via USB tetherx0 TUN, or via Universal Mixed-Port :8282.">
 <meta name="theme-color" content="#05080f">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="canonical" href="https://tommytbomar-dot.github.io/tetherx/openwrt.html">
 <meta property="og:type" content="article">
-<meta property="og:title" content="OpenWrt &amp; GL.iNet Router Setup — TetherX v1.7.0">
+<meta property="og:title" content="OpenWrt &amp; GL.iNet Router Setup — TetherX v1.8.0">
 <meta property="og:description" content="Run TetherX on OpenWrt &amp; GL.iNet routers with static ARM64, ARMv7, and MIPSLE builds plus an installable .ipk package.">
 <meta property="og:image" content="https://tommytbomar-dot.github.io/tetherx/og-card.png">
 <meta property="og:url" content="https://tommytbomar-dot.github.io/tetherx/openwrt.html">
@@ -51,12 +51,12 @@
   <p class="lead">Share your Android phone's connection across an entire RV, home, or hotel room &mdash; connect your router straight to TetherX's built-in <strong>Phone-Only WireGuard server (<code>/wg.conf</code>)</strong> with zero USB cable, <strong>OR</strong> plug in via USB for full L3 <code>tetherx0</code> TUN routing built for <strong>PS5, Xbox, Switch online gaming</strong>, Smart TVs, and multi-phone failover.</p>
 
   <div class="card">
-    <h2>Direct v1.7.0 Router Downloads</h2>
-    <p>Static zero-dependency Go binaries (no glibc/musl headaches) plus an installable OpenWrt <code>.ipk</code> with a <code>procd</code> boot service. Pairs seamlessly with v1.7.0 <strong>Gaming Presets</strong> for low-jitter console play and <strong>Own-Link RF Floorplan &amp; Path-Loss</strong> sweet-spot placement.</p>
-    <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx_1.7.0_aarch64_generic.ipk">Download ARM64 .ipk</a>
-    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-openwrt-arm64">ARM64 Binary</a>
-    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-openwrt-armv7">ARMv7 Binary</a>
-    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx-openwrt-mipsle">MIPSLE Binary</a>
+    <h2>Direct v1.8.0 Router Downloads</h2>
+    <p>Static zero-dependency Go binaries (no glibc/musl headaches) plus an installable OpenWrt <code>.ipk</code> with a <code>procd</code> boot service. Pairs seamlessly with v1.8.0 <strong>Gaming Presets</strong> for low-jitter console play and <strong>Own-Link RF Floorplan &amp; Path-Loss</strong> sweet-spot placement.</p>
+    <a class="btn" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.8.0/tetherx_1.8.0_aarch64_generic.ipk">Download ARM64 .ipk</a>
+    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.8.0/tetherx-openwrt-arm64">ARM64 Binary</a>
+    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.8.0/tetherx-openwrt-armv7">ARMv7 Binary</a>
+    <a class="btn alt" href="https://github.com/tommytbomar-dot/tetherx/releases/download/v1.8.0/tetherx-openwrt-mipsle">MIPSLE Binary</a>
   </div>
 
   <div class="card">
@@ -81,8 +81,8 @@ wg show</pre>
 opkg update &amp;&amp; opkg install adb kmod-tun
 
 # 2. Download &amp; install TetherX (.ipk for ARM64 routers)
-wget https://github.com/tommytbomar-dot/tetherx/releases/download/v1.7.0/tetherx_1.7.0_aarch64_generic.ipk
-opkg install ./tetherx_1.7.0_aarch64_generic.ipk
+wget https://github.com/tommytbomar-dot/tetherx/releases/download/v1.8.0/tetherx_1.8.0_aarch64_generic.ipk
+opkg install ./tetherx_1.8.0_aarch64_generic.ipk
 
 # 3. Enable &amp; start the background service
 /etc/init.d/tetherx enable
@@ -96,7 +96,7 @@ tetherx audit</pre>
   </div>
 
   <footer>
-    TetherX v1.7.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="upgrade.html">Pro ($9.99 One-Time)</a> &bull; <a href="ios.html">iOS Guide</a> &bull; <a href="privacy.html">Privacy</a> &bull; <a href="terms.html">Terms</a>
+    TetherX v1.8.0 &bull; <a href="index.html">Download Center</a> &bull; <a href="upgrade.html">Pro ($9.99 One-Time)</a> &bull; <a href="ios.html">iOS Guide</a> &bull; <a href="privacy.html">Privacy</a> &bull; <a href="terms.html">Terms</a>
   </footer>
 </div>
 </body>

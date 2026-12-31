@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.8.0] (2026-12-31)
+
+### Added
+- **Zero-Dependency Pure-Go Terminal UI (`tetherx tui` / `top` / `dashboard`):** double-buffered cell-diffed engine with DEC 2026 synchronized output, 2x4 Unicode Braille sparklines, SGR 1006 mouse support, 3 switchable themes (`cyber`, `amber`, `matrix`), 5 interactive tabs (`Overview`, `Flows & Hosts`, `DNS & Shield`, `Region Radar`, `Tools & Drop`), panic/signal-safe alt-screen restore, `--demo` / `--once` modes, and graceful `/ws` fallback for older daemons.
+- **Unified Live Traffic Inspector, DNS Live Tap & Runtime Domain/Flow Killer (`internal/flowmon`):** live mid-stream TCP byte counting on TUN (`netstack`) and full HTTP/HTTPS `CONNECT` + SOCKS5 proxy telemetry, DNS `Answers` + 4096-entry IP->domain reverse cache + SSE `/api/dns/stream` (Origin-guarded, 5s write deadline, 16-client cap), runtime persisted custom Shield block/allow rules (`shield_rules.json`), `POST /api/flows/kill`, `tetherx shield block|allow|unblock|rules`, and Web UI **Live Traffic & DNS Tap** card.
+- **Multi-Path Gaming, Cloud & AI Region Ping Radar (`internal/radar`):** zero-auth `:443` TCP sweeps across 9 global gaming regions plus `cloud` and `ai` profiles, segment latency breakdown (`[Phone Link | Carrier+Edge]`), S/A/B/C/F tiers, Pro per-phone `OpenTCP` comparison, 1-click primary pinning, `--local` daemonless mode, and Web UI **Region Radar** card.
+- **Unicode Half-Block Terminal QR (`tetherx qr` & TUI `Q` modal):** pure-Go ISO/IEC 18004 QR generator rendered in `▀▄█ ` half-blocks for headless Linux, SSH, OpenWrt, and Steam Deck pairing.
+- **Expanded MCP Server (`13` -> `16` tools):** added `tetherx_inspector`, `tetherx_shield_rule` (Pro), and `tetherx_radar`.
+
+### Security & Hardening
+- **Linux `amd64` PIE + Full RELRO (`BIND_NOW`):** enabled `-buildmode=pie -linkmode=external -extldflags=-Wl,-z,relro,-z,now` in release CI, verified via static ELF hardening audit (`pie: enabled`, `relro: enabled`, `nx: enabled`, `fortify: enabled`, `stripped: enabled`, `0` exposed build paths).
+- **Version Bump:** bumped to `1.8.0` (`versionCode` `11` on Android, `CURRENT_PROJECT_VERSION` `11` on iOS).
+
 ## [1.7.0] (2026-12-30)
 
 ### Added

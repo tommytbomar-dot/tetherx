@@ -1,4 +1,4 @@
-/* TetherX v1.7.0 - Spatial 3D Command Deck Simulator (WebGL2 + Canvas2D fallback, 0 deps)
+/* TetherX v1.8.0 - Spatial 3D Command Deck Simulator (WebGL2 + Canvas2D fallback, 0 deps)
  * Strictly depicts simulated own-link 5G NR / Wi-Fi Direct telemetry only.
  */
 (function () {
@@ -20,7 +20,7 @@
       h: [.28, .22, .18, .16], sp: 1, cm: 0, rc: [.2, .83, .6], ra: .72, ue: [-2.1, .06, .35],
       nt: "USB + Pro bonding on n77 mid-band with Happy Eyeballs v2 dual-stack race.",
       nd: [["5G NR n77 \u2192 USB", "RSRP -82 dBm", "SINR 22 dB", "36\u00b0C Nominal", "Health 98%"],
-           ["TX CORE v1.7.0", "RTT 14 ms", "Jitter 2.0 ms", "Mixed :8080/:8282", "DoH/DoT ON"],
+           ["TX CORE v1.8.0", "RTT 14 ms", "Jitter 2.0 ms", "Mixed :8080/:8282", "DoH/DoT ON"],
            ["HOST PC (tetherx0)", "412 Mbps DL", "18.4 kpps", "MTU 1420 OK", "0 drops"],
            ["LAN PEER (WG:51820)", "5 GHz -48 dBm", "Loss 3 dB", "Idle Ready", "0 ms queue"]] },
     { l: "Dual-Phone Bonding", b: "5G NR + 5 GHz Direct", rs: "-85 dBm", si: "19 dB", ls: "4 dB", rt: "18 ms", j: "3.1 ms", th: "Cool 38\u00b0C", r: "548 Mbps", p: "24.2 kpps",
@@ -464,7 +464,7 @@
       c.fillStyle = "#94a3b8"; c.font = "700 11px ui-monospace,Menlo,monospace"; c.fillText(r[0], 802, y + 20);
       c.fillStyle = "#f1f5f9"; c.font = "700 17px ui-monospace,Menlo,monospace"; c.fillText(r[1], 802, y + 43);
     });
-    c.fillStyle = "#94a3b8"; c.font = "600 15px ui-monospace,Menlo,monospace"; c.fillText("TetherX v1.7.0 \u2022 Zero Telemetry \u2022 Simulator Sample", 46, 578);
+    c.fillStyle = "#94a3b8"; c.font = "600 15px ui-monospace,Menlo,monospace"; c.fillText("TetherX v1.8.0 \u2022 Zero Telemetry \u2022 Simulator Sample", 46, 578);
     c.fillStyle = "#38bdf8"; c.textAlign = "right"; c.fillText("Own-Link Telemetry Only \u2022 Local Render", 1154, 578);
     function dl(h) { var a = el("a"); a.download = "tetherx-proof-card.png"; a.href = h; document.body.append(a); a.click(); a.remove(); if (h.indexOf("blob:") === 0) setTimeout(function () { URL.revokeObjectURL(h); }, 4e3); }
     if (out.toBlob) out.toBlob(function (bl) { if (bl) dl(URL.createObjectURL(bl)); }, "image/png"); else dl(out.toDataURL("image/png"));
